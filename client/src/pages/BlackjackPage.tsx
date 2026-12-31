@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { Link } from "wouter";
-import { GameRewardsBar, useGameTokens } from "@/components/GameRewardsBar";
+import { GameRewardsBar, useCasinoChips, useGameTokens } from "@/components/GameRewardsBar";
 
 interface BlackjackCard {
   suit: "♥" | "♦" | "♠" | "♣";
@@ -62,7 +62,8 @@ function isBlackjack(hand: BlackjackCard[]): boolean {
 }
 
 export default function BlackjackPage() {
-  const { tokens: balance, setTokens: setBalance } = useGameTokens(0);
+  const { tokens: rewardTokens } = useGameTokens(0);
+  const { chips: balance, setChips: setBalance } = useCasinoChips(1000);
   const [betInput, setBetInput] = useState<string>("10");
   const [currentBet, setCurrentBet] = useState<number>(0);
   const [playerHand, setPlayerHand] = useState<BlackjackCard[]>([]);
@@ -86,15 +87,6 @@ export default function BlackjackPage() {
   }, []);
 
   useEffect(() => {
-    const id = "playfair-display-font";
-    if (!document.getElementById(id)) {
-      const link = document.createElement("link");
-      link.id = id;
-      link.rel = "stylesheet";
-      link.href =
-        "https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;1,700&display=swap";
-      document.head.appendChild(link);
-    }
     return () => clearTimers();
   }, [clearTimers]);
 
@@ -124,14 +116,14 @@ export default function BlackjackPage() {
         setMessage({ text: "Bust! You lose.", type: "lose" });
         setPayoutInfo({
           text: `-${bet} Tokens`,
-          className: "text-sm font-bold text-red-500 mt-1",
+          className: "text-sm font-extrabold text-[#f05d30] mt-1",
         });
       } else if (playerHasBJ && dealerHasBJ) {
         setMessage({ text: "Push! Both have Blackjack.", type: "tie" });
         setBalance((prev) => prev + bet);
         setPayoutInfo({
           text: "0 Tokens (Refunded)",
-          className: "text-sm font-bold text-blue-300 mt-1",
+          className: "text-sm font-extrabold text-[#177db8] mt-1",
         });
       } else if (playerHasBJ) {
         const profit = Math.floor(bet * 1.5);
@@ -140,40 +132,40 @@ export default function BlackjackPage() {
         setBalance((prev) => prev + totalReturn);
         setPayoutInfo({
           text: `+${profit} Tokens (3:2 Blackjack!)`,
-          className: "text-sm font-bold text-yellow-400 mt-1",
+          className: "text-sm font-extrabold text-[#15803d] mt-1",
         });
       } else if (dealerHasBJ) {
         setMessage({ text: "Dealer has Blackjack! You lose.", type: "lose" });
         setPayoutInfo({
           text: `-${bet} Tokens`,
-          className: "text-sm font-bold text-red-500 mt-1",
+          className: "text-sm font-extrabold text-[#f05d30] mt-1",
         });
       } else if (dScore > 21) {
         setMessage({ text: "Dealer busts! You win!", type: "win" });
         setBalance((prev) => prev + bet * 2);
         setPayoutInfo({
           text: `+${bet} Tokens`,
-          className: "text-sm font-bold text-yellow-400 mt-1",
+          className: "text-sm font-extrabold text-[#15803d] mt-1",
         });
       } else if (pScore > dScore) {
         setMessage({ text: "You win!", type: "win" });
         setBalance((prev) => prev + bet * 2);
         setPayoutInfo({
           text: `+${bet} Tokens`,
-          className: "text-sm font-bold text-yellow-400 mt-1",
+          className: "text-sm font-extrabold text-[#15803d] mt-1",
         });
       } else if (dScore > pScore) {
         setMessage({ text: "Dealer wins!", type: "lose" });
         setPayoutInfo({
           text: `-${bet} Tokens`,
-          className: "text-sm font-bold text-red-500 mt-1",
+          className: "text-sm font-extrabold text-[#f05d30] mt-1",
         });
       } else {
         setMessage({ text: "Push! It's a tie.", type: "tie" });
         setBalance((prev) => prev + bet);
         setPayoutInfo({
           text: "0 Tokens (Refunded)",
-          className: "text-sm font-bold text-blue-300 mt-1",
+          className: "text-sm font-extrabold text-[#177db8] mt-1",
         });
       }
     },
@@ -273,19 +265,19 @@ export default function BlackjackPage() {
   };
 
   const handleBankruptRescue = () => {
-    setBalance((prev) => prev + 50);
+    setBalance(1000);
     setBetInput("10");
-    setMessage({ text: "Bankrupt rescue! 50 tokens added.", type: "win" });
+    setMessage({ text: "Practice chips reloaded! +1,000 table chips.", type: "win" });
   };
 
   const messageClassName =
     message.type === "win"
-      ? "text-lg font-semibold transition-colors duration-300 text-yellow-400 text-xl font-bold drop-shadow-md"
+      ? "font-display text-xl font-bold text-[#15803d]"
       : message.type === "lose"
-        ? "text-lg font-semibold transition-colors duration-300 text-red-400 font-bold"
+        ? "font-display text-xl font-bold text-[#f05d30]"
         : message.type === "tie"
-          ? "text-lg font-semibold transition-colors duration-300 text-blue-300 font-bold"
-          : "text-lg font-semibold transition-colors duration-300 text-slate-300";
+          ? "font-display text-xl font-bold text-[#177db8]"
+          : "font-display text-lg font-bold text-[#232931]";
 
   const playerScore = playerHand.length > 0 ? calculateScore(playerHand) : null;
   const dealerScoreText =
@@ -296,18 +288,8 @@ export default function BlackjackPage() {
       : null;
 
   return (
-    <div
-      className="min-h-[calc(100vh-54px)] flex flex-col items-center justify-center p-4 gap-4"
-      style={{
-        background: "radial-gradient(circle at center, #1a472a 0%, #0a1f12 100%)",
-        color: "#f1f5f9",
-      }}
-    >
+    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
       <style>{`
-        .casino-title {
-          font-family: 'Playfair Display', serif;
-          text-shadow: 0 2px 4px rgba(0,0,0,0.5);
-        }
         .card-enter {
           animation: bjSlideIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
           opacity: 0;
@@ -334,27 +316,25 @@ export default function BlackjackPage() {
 
       <GameRewardsBar
         activeGame="blackjack"
-        tokens={balance}
-        onTokensUpdate={setBalance}
+        tokens={rewardTokens}
         defaultExpanded={true}
       />
 
-      <div className="max-w-2xl w-full bg-slate-900/90 backdrop-blur-md border border-yellow-600/30 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.7)] overflow-hidden">
+      <div className="gui-panel mx-auto max-w-2xl w-full overflow-hidden">
         {/* Header */}
-        <div className="bg-gradient-to-b from-slate-800 to-slate-900 p-6 text-center border-b border-yellow-600/30 flex flex-col sm:flex-row justify-between items-center gap-4">
-          <h1 className="casino-title text-3xl text-yellow-500 font-bold leading-tight">
-            ComicsCC
-            <br />
-            <span className="text-xl text-yellow-400 italic font-normal tracking-wide">
+        <div className="flex flex-col sm:flex-row justify-between items-center gap-4 border-b-[3px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] px-6 py-5 text-center sm:text-left">
+          <h1 className="font-display text-3xl text-[#232931] font-bold leading-tight">
+            FoxyCards{" "}
+            <span className="text-xl text-[#5c3d00] font-bold tracking-wide">
               Blackjack
             </span>
           </h1>
-          <div className="inline-flex items-center gap-2 bg-black/50 px-5 py-2.5 rounded-full border border-yellow-500/30 shadow-inner">
-            <span className="text-yellow-500 font-bold text-lg">💰 Tokens:</span>
+          <div className="gui-counter-blue px-4 py-2 text-base">
+            <span>🪙 Practice Chips:</span>
             <span
               id="balance-display"
               data-testid="text-blackjack-balance"
-              className="text-white font-bold text-2xl tracking-wider"
+              className="ml-1.5 font-mono font-bold text-xl tracking-wider"
             >
               {balance}
             </span>
@@ -362,26 +342,28 @@ export default function BlackjackPage() {
         </div>
 
         {/* Game Area */}
-        <div className="p-6 sm:p-8 flex flex-col gap-6">
+        <div className="p-5 sm:p-7 flex flex-col gap-5">
           {/* Dealer Area */}
-          <div className="flex flex-col items-center min-h-[160px]">
-            <div className="flex justify-between w-full max-w-sm mb-2 px-2">
-              <span className="text-slate-400 font-semibold uppercase tracking-wider text-sm">
+          <div className="gui-panel-cream flex flex-col items-center p-4 min-h-[168px]">
+            <div className="flex justify-between w-full max-w-sm mb-2.5 px-1">
+              <span className="font-display text-[#5c6672] font-bold uppercase tracking-wider text-xs">
                 Dealer
               </span>
               {dealerScoreText !== null && (
                 <span
                   id="dealer-score"
                   data-testid="text-dealer-score"
-                  className="text-yellow-500 font-bold bg-black/40 px-2 py-0.5 rounded"
+                  className="gui-counter-blue text-xs px-2.5 py-0.5"
                 >
                   {dealerScoreText}
                 </span>
               )}
             </div>
-            <div id="dealer-cards" className="flex justify-center gap-2 flex-wrap">
+            <div id="dealer-cards" className="flex justify-center gap-2.5 flex-wrap">
               {dealerHand.length === 0 ? (
-                <div className="playing-card border-2 border-dashed border-white/10 rounded-xl flex items-center justify-center text-white/20" />
+                <div className="playing-card border-[2.5px] border-dashed border-[#232931]/25 bg-white/70 rounded-xl flex items-center justify-center font-display text-xs font-bold text-[#5c6672]">
+                  Dealer
+                </div>
               ) : (
                 dealerHand.map((card, index) => {
                   const isHidden = dealerHidden && index === 1;
@@ -389,19 +371,19 @@ export default function BlackjackPage() {
                     return (
                       <div
                         key={`dealer-hidden-${index}`}
-                        className="card-enter playing-card bg-slate-800 border-2 border-slate-600 rounded-xl shadow-[0_5px_15px_rgba(0,0,0,0.5)] flex items-center justify-center relative overflow-hidden"
+                        className="card-enter playing-card gui-panel-blue rounded-xl flex items-center justify-center relative overflow-hidden"
                         style={{ animationDelay: `${index * 100}ms` }}
                         data-testid="dealer-card-hidden"
                       >
-                        <div className="absolute inset-1 border border-slate-600/50 rounded-lg opacity-30 bg-[repeating-linear-gradient(45deg,transparent,transparent_10px,rgba(255,255,255,0.1)_10px,rgba(255,255,255,0.1)_20px)]" />
-                        <div className="text-slate-500 opacity-50 font-serif text-2xl">AR</div>
+                        <div className="absolute inset-1.5 border-2 border-white/40 rounded-lg opacity-45 bg-[repeating-linear-gradient(45deg,transparent,transparent_8px,rgba(255,255,255,0.22)_8px,rgba(255,255,255,0.22)_16px)]" />
+                        <div className="font-display font-bold text-white text-2xl drop-shadow-[0_2px_0_#232931]">FC</div>
                       </div>
                     );
                   }
                   return (
                     <div
                       key={`dealer-${index}-${card.suit}-${card.value}`}
-                      className="card-enter playing-card bg-white rounded-xl shadow-[0_5px_15px_rgba(0,0,0,0.4)] flex flex-col justify-between p-2 select-none"
+                      className="card-enter playing-card bg-white border-[2.5px] border-[#232931] rounded-xl shadow-[0_4px_0_#232931] flex flex-col justify-between p-2 select-none"
                       style={{ animationDelay: `${index * 100}ms` }}
                       data-testid={`dealer-card-${index}`}
                     >
@@ -432,7 +414,7 @@ export default function BlackjackPage() {
           {/* Messages */}
           <div
             id="message-container"
-            className="text-center h-14 flex flex-col items-center justify-center"
+            className="text-center min-h-14 flex flex-col items-center justify-center"
           >
             <p id="game-message" data-testid="text-blackjack-message" className={messageClassName}>
               {message.text}
@@ -449,29 +431,31 @@ export default function BlackjackPage() {
           </div>
 
           {/* Player Area */}
-          <div className="flex flex-col items-center min-h-[160px]">
-            <div className="flex justify-between w-full max-w-sm mb-2 px-2">
-              <span className="text-slate-400 font-semibold uppercase tracking-wider text-sm">
+          <div className="gui-panel-cream flex flex-col items-center p-4 min-h-[168px]">
+            <div className="flex justify-between w-full max-w-sm mb-2.5 px-1">
+              <span className="font-display text-[#5c6672] font-bold uppercase tracking-wider text-xs">
                 Player
               </span>
               {playerScore !== null && (
                 <span
                   id="player-score"
                   data-testid="text-player-score"
-                  className="text-emerald-400 font-bold bg-black/40 px-2 py-0.5 rounded"
+                  className="gui-counter-blue text-xs px-2.5 py-0.5"
                 >
                   {playerScore}
                 </span>
               )}
             </div>
-            <div id="player-cards" className="flex justify-center gap-2 flex-wrap">
+            <div id="player-cards" className="flex justify-center gap-2.5 flex-wrap">
               {playerHand.length === 0 ? (
-                <div className="playing-card border-2 border-dashed border-white/10 rounded-xl flex items-center justify-center text-white/20" />
+                <div className="playing-card border-[2.5px] border-dashed border-[#232931]/25 bg-white/70 rounded-xl flex items-center justify-center font-display text-xs font-bold text-[#5c6672]">
+                  Player
+                </div>
               ) : (
                 playerHand.map((card, index) => (
                   <div
                     key={`player-${index}-${card.suit}-${card.value}`}
-                    className="card-enter playing-card bg-white rounded-xl shadow-[0_5px_15px_rgba(0,0,0,0.4)] flex flex-col justify-between p-2 select-none"
+                    className="card-enter playing-card bg-white border-[2.5px] border-[#232931] rounded-xl shadow-[0_4px_0_#232931] flex flex-col justify-between p-2 select-none"
                     style={{ animationDelay: `${index * 100}ms` }}
                     data-testid={`player-card-${index}`}
                   >
@@ -499,22 +483,22 @@ export default function BlackjackPage() {
           </div>
 
           {/* Controls */}
-          <div className="mt-4 border-t border-white/10 pt-6">
+          <div className="border-t-2 border-dashed border-[#cbd5e1] pt-5">
             {/* Betting Phase */}
             {gameState === "betting" && (
               <div id="betting-controls" className="flex flex-col items-center gap-4">
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5">
                   <button
                     id="btn-bet-min"
                     type="button"
                     data-testid="btn-bet-min"
                     onClick={() => setBetInput("1")}
-                    className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm font-semibold transition-colors"
+                    className="gui-btn gui-btn-white h-10 px-4 text-xs"
                   >
                     Min
                   </button>
                   <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500 font-bold">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#f05d30] font-extrabold">
                       $
                     </span>
                     <input
@@ -524,7 +508,7 @@ export default function BlackjackPage() {
                       value={betInput}
                       min={1}
                       onChange={(e) => setBetInput(e.target.value)}
-                      className="w-32 bg-black/50 border border-yellow-600/50 rounded-lg py-2 pl-7 pr-3 text-xl font-bold text-white focus:outline-none focus:border-yellow-400 text-center transition-colors"
+                      className="gui-input h-11 w-32 pl-7 pr-3 text-xl font-bold text-center"
                     />
                   </div>
                   <button
@@ -532,7 +516,7 @@ export default function BlackjackPage() {
                     type="button"
                     data-testid="btn-bet-max"
                     onClick={() => setBetInput(String(balance > 0 ? balance : 1))}
-                    className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm font-semibold transition-colors"
+                    className="gui-btn gui-btn-white h-10 px-4 text-xs"
                   >
                     Max
                   </button>
@@ -543,9 +527,7 @@ export default function BlackjackPage() {
                   data-testid="btn-blackjack-deal"
                   disabled={balance <= 0}
                   onClick={handleDeal}
-                  className={`w-full max-w-xs bg-gradient-to-r from-yellow-600 to-yellow-500 hover:from-yellow-500 hover:to-yellow-400 text-slate-900 font-bold py-3 px-8 rounded-lg shadow-[0_0_15px_rgba(234,179,8,0.3)] transition-all transform hover:scale-105 active:scale-95 text-lg uppercase tracking-wide ${
-                    balance <= 0 ? "opacity-50 cursor-not-allowed" : ""
-                  }`}
+                  className="gui-btn gui-btn-orange w-full max-w-xs h-12 text-base uppercase tracking-wide"
                 >
                   Deal Cards
                 </button>
@@ -560,7 +542,7 @@ export default function BlackjackPage() {
                   type="button"
                   data-testid="btn-blackjack-hit"
                   onClick={handleHit}
-                  className="flex-1 max-w-[150px] bg-gradient-to-t from-emerald-700 to-emerald-500 hover:from-emerald-600 hover:to-emerald-400 text-white font-bold py-3 px-4 rounded-lg shadow-lg transition-all transform hover:-translate-y-1 active:translate-y-0 uppercase tracking-wide"
+                  className="gui-btn gui-btn-blue flex-1 max-w-[160px] h-12 text-base uppercase tracking-wide"
                 >
                   Hit
                 </button>
@@ -569,7 +551,7 @@ export default function BlackjackPage() {
                   type="button"
                   data-testid="btn-blackjack-stand"
                   onClick={handleStand}
-                  className="flex-1 max-w-[150px] bg-gradient-to-t from-red-800 to-red-600 hover:from-red-700 hover:to-red-500 text-white font-bold py-3 px-4 rounded-lg shadow-lg transition-all transform hover:-translate-y-1 active:translate-y-0 uppercase tracking-wide"
+                  className="gui-btn gui-btn-orange flex-1 max-w-[160px] h-12 text-base uppercase tracking-wide"
                 >
                   Stand
                 </button>
@@ -584,34 +566,42 @@ export default function BlackjackPage() {
                   type="button"
                   data-testid="btn-blackjack-play-again"
                   onClick={handlePlayAgain}
-                  className="w-full max-w-xs bg-slate-700 hover:bg-slate-600 text-white border border-slate-500 font-bold py-3 px-8 rounded-lg shadow-lg transition-all transform hover:scale-105 active:scale-95 uppercase tracking-wide"
+                  className="gui-btn gui-btn-yellow w-full max-w-xs h-12 text-base uppercase tracking-wide"
                 >
                   Play Again
                 </button>
               </div>
             )}
 
-            {/* Collect Tokens Prompt when Out of Tokens */}
+            {/* Reload Practice Chips Prompt when Out of Chips */}
             {gameState === "betting" && balance <= 0 && (
               <div
                 id="bankrupt-controls"
-                className="flex flex-col items-center gap-2.5 mt-4 rounded-xl border border-yellow-500/30 bg-black/40 p-4 text-center"
+                className="gui-panel-cream flex flex-col items-center gap-2.5 mt-4 p-4 text-center"
               >
-                <p className="text-xs text-slate-300 font-semibold">
-                  Collect reward points &amp; tokens by purchasing from the Cards section or buying tokens:
+                <p className="text-xs text-[#232931] font-bold">
+                  Out of table practice chips! Reload free practice chips to keep playing, or collect redeemable reward points above:
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleBankruptRescue}
+                    data-testid="btn-blackjack-reload-chips"
+                    className="gui-btn gui-btn-orange h-9 px-4 text-xs"
+                  >
+                    🪙 Reload 1,000 Chips
+                  </button>
                   <Link
                     href="/games/rewards#buy-tokens"
                     data-testid="btn-blackjack-buy-tokens"
-                    className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs py-2 px-4 rounded-lg shadow-md transition-colors"
+                    className="gui-btn gui-btn-yellow h-9 px-4 text-xs"
                   >
-                    🪙 Buy Tokens
+                    🎟️ Buy Reward Points
                   </Link>
                   <Link
                     href="/cards"
                     data-testid="btn-blackjack-buy-cards"
-                    className="bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-xs py-2 px-4 rounded-lg shadow-md transition-colors"
+                    className="gui-btn gui-btn-blue h-9 px-4 text-xs"
                   >
                     💳 Buy Cards (+1,000 Pts)
                   </Link>

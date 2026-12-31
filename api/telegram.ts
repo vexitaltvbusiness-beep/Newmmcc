@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "crypto";
 import { createTelegramBot } from "../server/telegram.js";
 
 type VercelRequest = {
@@ -19,6 +20,12 @@ function headerValue(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? "" : value ?? "";
 }
 
+function secretsMatch(supplied: string, configured: string): boolean {
+  const a = Buffer.from(supplied);
+  const b = Buffer.from(configured);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export default async function telegramWebhookHandler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== "POST") {
     res.status(405).json({ message: "Method Not Allowed" });
@@ -26,9 +33,13 @@ export default async function telegramWebhookHandler(req: VercelRequest, res: Ve
   }
 
   const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!configuredSecret && process.env.NODE_ENV === "production") {
+    res.status(503).json({ message: "Telegram webhook secret is not configured." });
+    return;
+  }
   if (
     configuredSecret &&
-    headerValue(req.headers["x-telegram-bot-api-secret-token"]) !== configuredSecret
+    !secretsMatch(headerValue(req.headers["x-telegram-bot-api-secret-token"]), configuredSecret)
   ) {
     res.status(401).json({ message: "Unauthorized" });
     return;

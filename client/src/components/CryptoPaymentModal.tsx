@@ -40,8 +40,10 @@ export function CryptoPaymentModal({ open, onOpenChange, total, purpose = "depos
       return body as { paymentId: string };
     },
     onSuccess: (data) => {
-      sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
-      sessionStorage.setItem("lastCryptoPurpose", purpose);
+      try {
+        sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
+        sessionStorage.setItem("lastCryptoPurpose", purpose);
+      } catch {}
       if (onSuccess) onSuccess();
       onOpenChange(false);
       setLocation(`/crypto-payment/${encodeURIComponent(data.paymentId)}`);

@@ -7,7 +7,7 @@ import {
   Download, FileSpreadsheet, Loader2, RefreshCw, Search, Package,
   CheckCircle2, Clock, AlertCircle, RotateCcw, Truck, XCircle, ArrowRightLeft
 } from "lucide-react";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/date-utils";
@@ -89,7 +89,7 @@ export default function OrdersPage() {
   const exportOrders = async () => {
     setIsExporting(true);
     try {
-      const response = await fetch("/api/orders/export", { credentials: "include" });
+      const response = await apiFetch("/api/orders/export");
       if (!response.ok) throw new Error("Unable to export orders.");
 
       const blob = await response.blob();
@@ -119,7 +119,7 @@ export default function OrdersPage() {
       const date = new Date().toISOString().slice(0, 10);
       const isFiltered = tab !== "all" || Boolean(search.trim());
       if (!isFiltered) {
-        const response = await fetch("/api/orders/export?format=csv", { credentials: "include" });
+        const response = await apiFetch("/api/orders/export?format=csv");
         if (response.ok) {
           const csvText = await response.text();
           triggerCsvDownload(csvText, `order-history-${date}.csv`);

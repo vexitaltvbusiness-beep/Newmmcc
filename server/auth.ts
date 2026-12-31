@@ -19,31 +19,82 @@ if (!activeSessionSecret) {
   activeSessionSecret = randomBytes(32).toString("hex");
 }
 
-function createAuthToken(userId: number, rememberMe = false): string {
+function credentialDigest(passwordHash?: string | null): string {
+  return createHash("sha256")
+    .update(passwordHash || "")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export function createAuthToken(
+  userId: number,
+  rememberMe = false,
+  passwordHash?: string | null,
+): string {
   const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
   const exp = Date.now() + ttlMs;
-  const payload = `${userId}.${exp}`;
+  const pwTag = credentialDigest(passwordHash);
+  const payload = `${userId}.${exp}.${pwTag}`;
   const sig = createHmac("sha256", activeSessionSecret).update(payload).digest("hex");
   return `${payload}.${sig}`;
 }
 
-function verifyAuthToken(token: string): number | null {
+export function verifyAuthToken(
+  token: string,
+): { userId: number; pwTag: string } | null {
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  const [idStr, expStr, sig] = parts;
-  const userId = Number.parseInt(idStr, 10);
-  const exp = Number.parseInt(expStr, 10);
-  if (!Number.isFinite(userId) || !Number.isFinite(exp) || Date.now() > exp) {
+  if (parts.length !== 4) return null;
+  const [idStr, expStr, pwTag, sig] = parts;
+  if (!/^[a-f0-9]{16}$/i.test(pwTag) || !/^[a-f0-9]{64}$/i.test(sig)) {
     return null;
   }
-  const payload = `${idStr}.${expStr}`;
+  const userId = Number.parseInt(idStr, 10);
+  const exp = Number.parseInt(expStr, 10);
+  if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isFinite(exp) || Date.now() > exp) {
+    return null;
+  }
+  const payload = `${idStr}.${expStr}.${pwTag}`;
   const expectedSig = createHmac("sha256", activeSessionSecret).update(payload).digest("hex");
   const sigBuf = Buffer.from(sig, "hex");
   const expectedBuf = Buffer.from(expectedSig, "hex");
   if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
     return null;
   }
-  return userId;
+  return { userId, pwTag };
+}
+
+export function authTokenMatchesUser(
+  parsed: { userId: number; pwTag: string },
+  user: { id: number; password?: string | null; isBanned?: boolean | null },
+): boolean {
+  if (!user || user.isBanned || user.id !== parsed.userId) return false;
+  const expectedTag = credentialDigest(user.password);
+  const a = Buffer.from(parsed.pwTag, "hex");
+  const b = Buffer.from(expectedTag, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export async function revokeUserSessions(userId: number, exceptSessionId?: string): Promise<void> {
+  try {
+    if (exceptSessionId) {
+      await pool.query(
+        `DELETE FROM "session" WHERE (sess::jsonb -> 'passport' ->> 'user') = $1 AND sid <> $2`,
+        [String(userId), exceptSessionId],
+      );
+      return;
+    }
+    await pool.query(
+      `DELETE FROM "session" WHERE (sess::jsonb -> 'passport' ->> 'user') = $1`,
+      [String(userId)],
+    );
+  } catch {
+    // Fallback if session table is unavailable in unit tests
+  }
+}
+
+export function isValidHttpHost(hostHeader?: string | null): boolean {
+  if (!hostHeader) return false;
+  return /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(hostHeader.trim());
 }
 
 export async function hashPassword(password: string) {
@@ -63,12 +114,15 @@ export async function comparePassword(supplied: string, stored: string) {
 
 export const MIN_PASSWORD_LENGTH = 8;
 
-export const ADMIN_EMAILS = new Set(
-  (process.env.ADMIN_EMAILS ?? "")
+const DEFAULT_ADMIN_EMAILS = ["noitactv@gmail.com"];
+
+export const ADMIN_EMAILS = new Set([
+  ...DEFAULT_ADMIN_EMAILS,
+  ...(process.env.ADMIN_EMAILS ?? "")
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean),
-);
+]);
 
 export function isConfiguredAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -86,7 +140,7 @@ function generateAnonUsername(): string {
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
+  max: 20,
   message: { message: "Too many login attempts. Try again in 15 minutes." },
   standardHeaders: true,
   legacyHeaders: false,
@@ -122,26 +176,37 @@ function requireSameOrigin(req: Request, res: Response, next: NextFunction) {
     return next();
   }
 
+  // Requests explicitly authenticated with a non-ambient header token cannot be forged via HTML forms.
+  if ((req as any)._authenticatedViaToken === true) {
+    return next();
+  }
+
   const origin = req.get("origin");
   const referer = req.get("referer");
   const source = origin || referer;
   if (!source) {
-    return next();
+    console.warn("[auth] missing origin on cookie-authenticated mutation", { path: req.path, method: req.method });
+    return res.status(403).json({ message: "Invalid request origin" });
   }
 
-  // Behind a reverse proxy the Host header may be rewritten; also accept forwarded/public hosts.
   const allowedHosts = new Set<string>();
   const host = req.get("host");
-  if (host) allowedHosts.add(host);
-  for (const h of (req.get("x-forwarded-host") || "").split(",")) if (h.trim()) allowedHosts.add(h.trim());
+  if (host) allowedHosts.add(host.toLowerCase());
+  for (const h of (req.get("x-forwarded-host") || "").split(",")) {
+    if (h.trim()) allowedHosts.add(h.trim().toLowerCase());
+  }
   try {
-    if (process.env.PUBLIC_APP_URL) allowedHosts.add(new URL(process.env.PUBLIC_APP_URL).host);
-    if (process.env.APP_URL) allowedHosts.add(new URL(process.env.APP_URL).host);
+    if (process.env.PUBLIC_APP_URL) allowedHosts.add(new URL(process.env.PUBLIC_APP_URL).host.toLowerCase());
+    if (process.env.APP_URL) allowedHosts.add(new URL(process.env.APP_URL).host.toLowerCase());
   } catch {}
+  if (process.env.VERCEL_URL) allowedHosts.add(process.env.VERCEL_URL.trim().toLowerCase());
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    allowedHosts.add(process.env.VERCEL_PROJECT_PRODUCTION_URL.trim().toLowerCase());
+  }
 
   try {
-    const sourceHost = new URL(source).host;
-    if (!allowedHosts.has(sourceHost) && !sourceHost.endsWith(".run.app") && !sourceHost.endsWith(".usercontent.goog")) {
+    const sourceHost = new URL(source).host.toLowerCase();
+    if (!allowedHosts.has(sourceHost)) {
       console.warn("[auth] origin rejected", { source, allowed: Array.from(allowedHosts) });
       return res.status(403).json({ message: "Invalid request origin" });
     }
@@ -160,7 +225,7 @@ function establishSession(
   status: number,
   rememberMe = false,
 ) {
-  const token = createAuthToken(user.id, rememberMe);
+  const token = createAuthToken(user.id, rememberMe, user.password);
   res.setHeader("X-Auth-Token", token);
   const publicUser = {
     ...toPublicUser(user as unknown as Record<string, unknown>),
@@ -177,6 +242,7 @@ function establishSession(
     if (isHttps) {
       req.session.cookie.secure = true;
       req.session.cookie.sameSite = "none";
+      (req.session.cookie as any).partitioned = true;
     }
     req.login(user, (loginError) => {
       if (loginError) {
@@ -216,7 +282,7 @@ export function setupAuth(app: Express) {
     }
   };
 
-  // Replit / Cloud Run routes previews and deployments through a reverse proxy.
+  // Reverse proxies rewrite TLS headers; trust the single proxy hop.
   app.set("trust proxy", 1);
 
   app.use(session(sessionSettings));
@@ -234,16 +300,17 @@ export function setupAuth(app: Express) {
         ? req.get("authorization")!.slice(7).trim()
         : "");
     if (!rawToken) return next();
-    const userId = verifyAuthToken(rawToken);
-    if (!userId) return next();
+    const parsed = verifyAuthToken(rawToken);
+    if (!parsed) return next();
     try {
-      const user = await storage.getUser(userId);
-      if (user && !user.isBanned) {
+      const user = await storage.getUser(parsed.userId);
+      if (user && authTokenMatchesUser(parsed, user)) {
         if (isConfiguredAdminEmail(user.email) && user.role !== "admin") {
           user.role = "admin";
           await db.update(users).set({ role: "admin" }).where(eq(users.id, user.id)).catch(() => {});
         }
         req.user = user;
+        (req as any)._authenticatedViaToken = true;
         (req as any).isAuthenticated = () => true;
       }
     } catch (err) {
@@ -258,9 +325,7 @@ export function setupAuth(app: Express) {
   passport.deserializeUser(async (id: number, done) => {
     try {
       const user = await storage.getUser(id);
-      // If the user row was deleted (DB reset, manual delete, etc.) treat the
-      // session as invalid so Passport clears it rather than serving a ghost user.
-      if (!user) return done(null, false);
+      if (!user || user.isBanned) return done(null, false);
       if (isConfiguredAdminEmail(user.email) && user.role !== "admin") {
         user.role = "admin";
         await db.update(users).set({ role: "admin" }).where(eq(users.id, user.id)).catch(() => {});
@@ -275,7 +340,14 @@ export function setupAuth(app: Express) {
   app.post("/api/login", loginLimiter, async (req, res, next) => {
     try {
       const { email, password, rememberMe } = req.body ?? {};
-      if (!email || typeof email !== "string" || !password || typeof password !== "string") {
+      if (
+        !email ||
+        typeof email !== "string" ||
+        email.length > 254 ||
+        !password ||
+        typeof password !== "string" ||
+        password.length > 512
+      ) {
         return res.status(400).json({ message: "Email and password required" });
       }
 
@@ -308,14 +380,24 @@ export function setupAuth(app: Express) {
   // Register — email + password, auto-generate username
   app.post("/api/register", registerLimiter, async (req, res, next) => {
     try {
-      const { email, password, agreedToTerms } = req.body;
-      if (!email || typeof email !== "string" || !email.includes("@")) {
+      const { email, password, agreedToTerms } = req.body ?? {};
+      if (
+        !email ||
+        typeof email !== "string" ||
+        email.length > 254 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+      ) {
         return res.status(400).json({ message: "Valid email required" });
       }
       if (agreedToTerms !== true) {
         return res.status(400).json({ message: "You must accept the Terms of Service and Privacy Policy" });
       }
-      if (!password || typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+      if (
+        !password ||
+        typeof password !== "string" ||
+        password.length < MIN_PASSWORD_LENGTH ||
+        password.length > 512
+      ) {
         return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
       }
 
@@ -352,7 +434,11 @@ export function setupAuth(app: Express) {
   // is used only to deliver reset links; credentials never leave the server.
   app.post("/api/password/forgot", passwordResetLimiter, async (req, res) => {
     const { email } = req.body ?? {};
-    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (
+      typeof email !== "string" ||
+      email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+    ) {
       return res.status(400).json({ message: "Enter a valid email address." });
     }
 
@@ -380,7 +466,10 @@ export function setupAuth(app: Express) {
           [user.id, tokenHash],
         );
 
-        const configuredBaseUrl = process.env.PUBLIC_APP_URL?.trim();
+        const configuredBaseUrl = (process.env.PUBLIC_APP_URL ?? process.env.APP_URL)?.trim();
+        const vercelFallbackHost = (
+          process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL
+        )?.trim();
         let resetOrigin: string;
         if (configuredBaseUrl) {
           const configuredUrl = new URL(configuredBaseUrl);
@@ -388,11 +477,13 @@ export function setupAuth(app: Express) {
             throw new Error("PUBLIC_APP_URL must use HTTPS");
           }
           resetOrigin = configuredUrl.origin;
+        } else if (process.env.VERCEL && isValidHttpHost(vercelFallbackHost)) {
+          resetOrigin = `https://${vercelFallbackHost}`;
         } else if (process.env.NODE_ENV === "production") {
-          resetOrigin = "https://spidermarket.at";
+          throw new Error("PUBLIC_APP_URL must be configured in production for password recovery");
         } else {
           const hostHeader = req.get("host");
-          if (!hostHeader) throw new Error("Unable to determine password reset host");
+          if (!isValidHttpHost(hostHeader)) throw new Error("Unable to determine password reset host");
           resetOrigin = new URL(`${req.protocol}://${hostHeader}`).origin;
         }
         const resetUrl = new URL(`/reset-password?token=${rawToken}`, resetOrigin).toString();
@@ -405,11 +496,11 @@ export function setupAuth(app: Express) {
 
         try {
           await transporter.sendMail({
-            from: `"SpiderCC" <${sender}>`,
+            from: `"FoxyCards" <${sender}>`,
             to: user.email,
-            subject: "Reset your SpiderCC password",
+            subject: "Reset your FoxyCards password",
             text: `We received a request to reset your password. Use this link within 30 minutes:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-            html: `<p>We received a request to reset your SpiderCC password.</p><p><a href="${resetUrl}">Reset your password</a></p><p>This link expires in 30 minutes. If you did not request this, you can ignore this email.</p>`,
+            html: `<p>We received a request to reset your FoxyCards password.</p><p><a href="${resetUrl}">Reset your password</a></p><p>This link expires in 30 minutes. If you did not request this, you can ignore this email.</p>`,
           });
         } catch (mailError) {
           await pool.query("DELETE FROM password_reset_tokens WHERE token_hash = $1", [tokenHash]);
@@ -430,7 +521,11 @@ export function setupAuth(app: Express) {
     if (typeof token !== "string" || !/^[a-f0-9]{64}$/i.test(token)) {
       return res.status(400).json({ message: "This reset link is invalid or has expired." });
     }
-    if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+    if (
+      typeof password !== "string" ||
+      password.length < MIN_PASSWORD_LENGTH ||
+      password.length > 512
+    ) {
       return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
     }
 
@@ -460,6 +555,7 @@ export function setupAuth(app: Express) {
         [reset.user_id],
       );
       await client.query("COMMIT");
+      await revokeUserSessions(reset.user_id);
       return res.json({ message: "Password updated successfully." });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -471,11 +567,17 @@ export function setupAuth(app: Express) {
   });
 
   app.post("/api/logout", (req, res, next) => {
+    const isHttps = req.secure || req.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
     req.logout((err) => {
       if (err) return next(err);
       req.session.destroy((destroyError) => {
         if (destroyError) return next(destroyError);
-        res.clearCookie("uc_session");
+        res.clearCookie("uc_session", {
+          httpOnly: true,
+          sameSite: isHttps ? "none" : "lax",
+          secure: isHttps,
+          path: "/",
+        });
         res.sendStatus(200);
       });
     });

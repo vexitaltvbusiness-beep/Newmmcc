@@ -76,19 +76,6 @@ export function useAuth() {
       queryClient.setQueryData([api.auth.me.path], parsedUser);
       setAuthRevision((r) => r + 1);
 
-      const cachedAfterSet = queryClient.getQueryData<User>([api.auth.me.path]);
-      console.info("[useAuth:login] Diagnostic check", {
-        apiSuccess: true,
-        userId: parsedUser?.id ?? null,
-        email: parsedUser?.email ?? null,
-        role: parsedUser?.role ?? null,
-        hasAuthToken: Boolean(getAuthToken()),
-        cacheUpdatedImmediately: Boolean(
-          cachedAfterSet && cachedAfterSet.id === parsedUser?.id
-        ),
-        targetRoute: "/",
-      });
-
       return parsedUser;
     },
     onSuccess: (data) => {
@@ -97,10 +84,6 @@ export function useAuth() {
       toast({ title: "Welcome back!" });
     },
     onError: (error: Error) => {
-      console.warn("[useAuth:login] Diagnostic error", {
-        apiSuccess: false,
-        errorMessage: error.message,
-      });
       toast({ title: "Login failed", description: error.message, variant: "destructive" });
     },
   });

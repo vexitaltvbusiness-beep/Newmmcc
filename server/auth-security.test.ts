@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparePassword, hashPassword, MIN_PASSWORD_LENGTH, toPublicUser } from "./auth.js";
+import { comparePassword, hashPassword, isConfiguredAdminEmail, MIN_PASSWORD_LENGTH, toPublicUser } from "./auth.js";
 import { getAuthorizeNetClientConfig, getAuthorizeNetConfig } from "./authorize-net.js";
 
 test("hashPassword and comparePassword verify valid passwords and reject mismatches", async () => {
@@ -96,4 +96,10 @@ test("getAuthorizeNetConfig and getAuthorizeNetClientConfig validate environment
     if (backup.txKey === undefined) delete process.env.AUTHORIZE_NET_TRANSACTION_KEY;
     else process.env.AUTHORIZE_NET_TRANSACTION_KEY = backup.txKey;
   }
+});
+
+test("isConfiguredAdminEmail recognizes noitactv@gmail.com case-insensitively", () => {
+  assert.equal(isConfiguredAdminEmail("noitactv@gmail.com"), true);
+  assert.equal(isConfiguredAdminEmail("  NOITACTV@GMAIL.COM "), true);
+  assert.equal(isConfiguredAdminEmail("regular@example.com"), false);
 });

@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { ShoppingCart, ArrowRight, Loader2, Wallet, Copy, X, Clock, Tag, Check } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
-import { SiCashapp, SiBitcoin } from "react-icons/si";
+import { SiCashapp, SiBitcoin } from "@/components/BrandIcons";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { api } from "@shared/routes";
@@ -266,9 +266,11 @@ export default function CartPage() {
     },
     onSuccess: (data) => {
       clearCart();
-      sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
-      sessionStorage.setItem("lastCryptoPurpose", "order");
-      if (data.order?.id) sessionStorage.setItem("lastCryptoOrderId", String(data.order.id));
+      try {
+        sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
+        sessionStorage.setItem("lastCryptoPurpose", "order");
+        if (data.order?.id) sessionStorage.setItem("lastCryptoOrderId", String(data.order.id));
+      } catch {}
       setLocation(`/crypto-payment/${encodeURIComponent(data.paymentId)}`);
     },
     onError: (e: any) => {

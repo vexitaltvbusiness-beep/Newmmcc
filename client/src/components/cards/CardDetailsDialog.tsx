@@ -14,7 +14,13 @@ export type CardDetails = {
   country: string;
   base: string;
   price: number;
-  extras: string;
+  extras?: string;
+  features?: {
+    email?: boolean;
+    phone?: boolean;
+    name?: boolean;
+    address?: boolean;
+  };
 };
 
 type CardDetailsDialogProps = {
@@ -119,7 +125,9 @@ export function CardDetailsDialog({
             <h3 className="font-display text-base font-bold text-[#232931]">Available Features</h3>
             <ul className="mt-3 space-y-2">
               {features.map(([label, key]) => {
-                const available = featureAvailable(card.extras, key);
+                const available = typeof card.features?.[key] === "boolean"
+                  ? Boolean(card.features[key])
+                  : featureAvailable(card.extras ?? "", key);
                 const Icon = available ? CheckCircle2 : Circle;
                 return (
                   <li key={key} className="flex items-center justify-between gap-3 rounded-lg border-[2px] border-[#232931]/10 bg-[#fff8e6] px-3 py-2 text-sm font-bold">

@@ -3,13 +3,14 @@ import { Link, useLocation } from "wouter";
 import { Loader2 } from "lucide-react";
 import { SpiderFooter } from "@/components/auth/AuthChrome";
 import { CaptchaChallenge, useCaptcha } from "@/components/auth/CaptchaChallenge";
+import { FoxyCardsLogo } from "@/components/FoxyCardsLogo";
 
 function RecoveryShell({ children }: { children: React.ReactNode }) {
   return (
     <main className="spider-recovery-page">
       <div className="spider-recovery-shell">
-        <Link href="/auth" className="nexus-brand" aria-label="ComicsCC home">
-          <img src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png" alt="ComicsCC" />
+        <Link href="/auth" className="nexus-brand" aria-label="FoxyCards home">
+          <FoxyCardsLogo size="lg" variant="dark" />
         </Link>
         {children}
         <SpiderFooter className="spider-recovery-footer" />

@@ -3,7 +3,7 @@ import { Copy, Check, ExternalLink, Bot, Shield, Zap, Sparkles, Terminal, ArrowR
 import { useToast } from "@/hooks/use-toast";
 
 const COMMANDS = [
-  { cmd: "/start", desc: "Launch bot and link your ComicsCC account" },
+  { cmd: "/start", desc: "Launch bot and link your FoxyCards account" },
   { cmd: "/balance", desc: "Check current USD balance, VIP rank, and recent top-ups" },
   { cmd: "/drops", desc: "Get real-time notification alerts for newly added CC bins and logs" },
   { cmd: "/check", desc: "Run instant card validity check on purchased orders" },
@@ -53,7 +53,7 @@ export default function VenomBotPage() {
               </h1>
 
               <p className="text-sm sm:text-base font-semibold text-[#232931]/80 leading-relaxed max-w-xl">
-                The premier automated Telegram companion for ComicsCC. Get instant drop notifications, 
+                The premier automated Telegram companion for FoxyCards. Get instant drop notifications, 
                 run rapid card checks, monitor wallet balances, and automate deliveries 24/7 with zero latency.
               </p>
 

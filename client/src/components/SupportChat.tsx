@@ -315,7 +315,7 @@ export function SupportChat({ open, onClose }: SupportChatProps) {
               </div>
               <p className="truncate text-xs font-semibold text-[#5c3d00]">
                 {view === "compose"
-                  ? "Direct ticket to ComicsCC support staff"
+                  ? "Direct ticket to FoxyCards support staff"
                   : view === "thread" && selectedTicket
                   ? `Order Ref: ${selectedTicket.orderId}`
                   : "Send tickets directly to support staff"}

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@shared/routes";
 import { useToast } from "@/hooks/use-toast";
+import { apiFetch } from "@/lib/queryClient";
 import type { InsertAnnouncement } from "@shared/schema";
 
 export function useAdmin() {
@@ -10,7 +11,7 @@ export function useAdmin() {
   const dashboard = useQuery({
     queryKey: [api.admin.dashboard.path],
     queryFn: async () => {
-      const res = await fetch(api.admin.dashboard.path);
+      const res = await apiFetch(api.admin.dashboard.path);
       if (!res.ok) throw new Error("Failed to fetch dashboard");
       return api.admin.dashboard.responses[200].parse(await res.json());
     },
@@ -18,7 +19,7 @@ export function useAdmin() {
 
   const generateCodes = useMutation({
     mutationFn: async (data: { amount: number; count: number }) => {
-      const res = await fetch(api.admin.generateCodes.path, {
+      const res = await apiFetch(api.admin.generateCodes.path, {
         method: api.admin.generateCodes.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -34,7 +35,7 @@ export function useAdmin() {
 
   const updateAnnouncement = useMutation({
     mutationFn: async (data: InsertAnnouncement) => {
-      const res = await fetch(api.admin.announcements.create.path, {
+      const res = await apiFetch(api.admin.announcements.create.path, {
         method: api.admin.announcements.create.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),

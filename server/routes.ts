@@ -2,7 +2,8 @@ import express, { type Express } from "express";
 import { createServer, type Server } from "http";
 import rateLimit from "express-rate-limit";
 import { storage } from "./storage.js";
-import { setupAuth, MIN_PASSWORD_LENGTH, passwordChangeLimiter, toPublicUser } from "./auth.js";
+import { setupAuth, MIN_PASSWORD_LENGTH, passwordChangeLimiter, toPublicUser, revokeUserSessions, isValidHttpHost, isConfiguredAdminEmail } from "./auth.js";
+import { extractCatalogCardSummary, sanitizeMaskedPan } from "./card-catalog.js";
 import { api } from "../shared/routes.js";
 import { z } from "zod";
 import { scrypt, randomBytes, randomInt, timingSafeEqual, createHash } from "crypto";
@@ -13,7 +14,20 @@ import { cryptoPayments, orders, orderItems, verifications, variants, userIps, u
 import { db, pool } from "./db.js";
 import { eq, and, ne, desc, sql } from "drizzle-orm";
 import { MAX_LICENSE_FILE_BYTES, parseLicenseKeyFile } from "./license-key-file.js";
-import { ensureDropSchema } from "./telegram.js";
+import {
+  autoPostRestockAnnouncement,
+  ensureDropSchema,
+  inspectDropsChannelStatus,
+  postToDropsChannel,
+} from "./telegram.js";
+import {
+  appendBroadcastHistory,
+  getBroadcastHistory,
+  getTelegramDropsConfig,
+  renderTelegramTemplate,
+  saveTelegramDropsConfig,
+  toPublicTelegramDropsConfig,
+} from "./telegram-drops-config.js";
 import { ensureTelegramReferralSchema } from "./telegram-referrals.js";
 import { formatOrdersAsText, formatOrdersAsCsv } from "./order-export.js";
 import { authorizeAndVoidCard, getAuthorizeNetClientConfig, getAuthorizeNetConfig } from "./authorize-net.js";
@@ -126,6 +140,14 @@ const walletLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const checkoutLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 25,
+  message: { message: "Too many purchase requests. Slow down." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 const vouchLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
@@ -151,6 +173,42 @@ const adminLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+function parsePositiveId(raw: unknown): number | null {
+  const num = Number(raw);
+  return Number.isSafeInteger(num) && num >= 1 ? num : null;
+}
+
+function sanitizeImageOrLinkUrl(raw: unknown, allowRelativePath = false): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 2048) return null;
+  if (allowRelativePath && trimmed.startsWith("/api/images/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePublicBaseUrl(req: any): string {
+  const configured = (process.env.PUBLIC_APP_URL ?? process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL ?? "").trim();
+  if (process.env.VERCEL && isValidHttpHost(vercelHost)) {
+    return `https://${vercelHost}`;
+  }
+  const hostHeader = req.get?.("host");
+  if (process.env.NODE_ENV !== "production" && isValidHttpHost(hostHeader)) {
+    const protocol = req.protocol === "https" ? "https" : "http";
+    return `${protocol}://${hostHeader.trim()}`;
+  }
+  throw new Error("Server public URL is not configured.");
+}
+
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const imageSignatures: Array<{ mimeType: string; extension: string; matches: (data: Buffer) => boolean }> = [
   { mimeType: "image/png", extension: "png", matches: (data) => data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
@@ -173,8 +231,6 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ limit: '10mb', extended: true }));
   app.set('etag', false);
   app.use('/api', apiLimiter);
   app.use('/api', (req, res, next) => {
@@ -541,21 +597,47 @@ export async function registerRoutes(
   });
 
   app.get(api.products.get.path, async (req, res) => {
-    const product = await storage.getProduct(Number(req.params.id));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid product ID" });
+    const product = await storage.getProduct(id);
     if (!product) return res.status(404).json({ message: "Product not found" });
     res.json(product);
   });
 
   app.post(api.products.create.path, async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const product = await storage.createProduct(req.body);
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const description = typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 5000) : "";
+    const safeImage = sanitizeImageOrLinkUrl(req.body?.image ?? "", true);
+    if (!name || name.length > 200 || safeImage === null) {
+      return res.status(400).json({ message: "Provide a valid product name and safe image URL." });
+    }
+    const product = await storage.createProduct({
+      name,
+      description,
+      image: safeImage,
+      active: typeof req.body?.active === "boolean" ? req.body.active : true,
+      pinned: typeof req.body?.pinned === "boolean" ? req.body.pinned : false,
+    });
     res.status(201).json(product);
   });
 
   // Variants
   app.post(api.variants.create.path, async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const variant = await storage.createVariant(req.body);
+    const productId = parsePositiveId(req.body?.productId);
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const price = Number(req.body?.price);
+    const comparePriceRaw = req.body?.comparePrice;
+    const comparePrice = comparePriceRaw == null || comparePriceRaw === "" ? null : Number(comparePriceRaw);
+    const minQuantity = req.body?.minQuantity === undefined ? 1 : Number(req.body.minQuantity);
+    if (!productId || !name || name.length > 200 || !Number.isSafeInteger(price) || price < 0 || price > 100_000_000 || !Number.isSafeInteger(minQuantity) || minQuantity < 1 || minQuantity > 1000) {
+      return res.status(400).json({ message: "Invalid variant fields." });
+    }
+    if (comparePrice !== null && (!Number.isSafeInteger(comparePrice) || comparePrice < 0 || comparePrice > 100_000_000)) {
+      return res.status(400).json({ message: "Invalid compare price." });
+    }
+    const variant = await storage.createVariant({ productId, name, price, comparePrice, minQuantity });
     res.status(201).json(variant);
   });
 
@@ -564,13 +646,18 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const sellerId = req.body.sellerId ? Number(req.body.sellerId) : undefined;
-    const count = await storage.addStockItems(req.body.variantId, req.body.rawContent, sellerId);
+    const variantId = parsePositiveId(req.body?.variantId);
+    const rawContent = typeof req.body?.rawContent === "string" ? req.body.rawContent : "";
+    if (!variantId || !rawContent.trim() || rawContent.length > 2_000_000) {
+      return res.status(400).json({ message: "Valid variantId and stock content required" });
+    }
+    const sellerId = req.body.sellerId ? parsePositiveId(req.body.sellerId) ?? undefined : undefined;
+    const count = await storage.addStockItems(variantId, rawContent, sellerId);
     res.json({ addedCount: count.added });
   });
 
   // Orders
-  app.post(api.orders.create.path, async (req, res) => {
+  app.post(api.orders.create.path, checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const userId = (req.user as any).id;
@@ -643,7 +730,9 @@ export async function registerRoutes(
 
   app.get(api.orders.get.path, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
-    const order = await storage.getOrder(Number(req.params.id));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid order ID" });
+    const order = await storage.getOrder(id);
     if (!order || order.userId !== (req.user as any).id) {
       return res.status(404).json({ message: "Order not found" });
     }
@@ -899,22 +988,20 @@ export async function registerRoutes(
     const user = req.user as any;
     const bet = Number(req.body.betAmount);
 
-    if (!Number.isFinite(bet) || bet <= 0) {
+    if (!Number.isSafeInteger(bet) || bet < 1) {
       return res.status(400).json({ message: "Invalid bet amount." });
     }
     if (bet > 100000) {
       return res.status(400).json({ message: "Bet amount exceeds maximum allowed." });
     }
-    if (user.balance < bet) return res.status(400).json({ message: "Insufficient balance" });
 
-    // Deduct bet
-    await storage.updateUserBalance(user.id, -bet);
+    const debitedUser = await storage.debitUserBalanceIfSufficient(user.id, bet);
+    if (!debitedUser) return res.status(400).json({ message: "Insufficient balance" });
     await storage.createTransaction(user.id, -bet, "loss", "Dice game bet");
 
-    // Game Logic: Roll 2 dice (1-6). 
-    // Spec: "Roll 2 dice vs system. Higher total wins."
-    const userRoll = [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1];
-    const systemRoll = [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1];
+    // Game Logic: Roll 2 dice (1-6). Higher total wins.
+    const userRoll = [randomInt(1, 7), randomInt(1, 7)];
+    const systemRoll = [randomInt(1, 7), randomInt(1, 7)];
     
     const userTotal = userRoll[0] + userRoll[1];
     const systemTotal = systemRoll[0] + systemRoll[1];
@@ -937,7 +1024,7 @@ export async function registerRoutes(
       userTotal,
       systemTotal,
       payout,
-      newBalance: updatedUser?.balance || 0,
+      newBalance: updatedUser?.balance ?? debitedUser.balance,
     });
   });
 
@@ -957,7 +1044,7 @@ export async function registerRoutes(
       impossible: { mineCount: 11, multiplier: 1.25 },
     } as const;
 
-    if (!Number.isFinite(bet) || !Number.isInteger(bet) || bet < 1) {
+    if (!Number.isSafeInteger(bet) || bet < 1) {
       return res.status(400).json({ message: "Invalid bet amount." });
     }
     if (typeof difficulty !== "string" || !Object.hasOwn(settings, difficulty)) {
@@ -968,22 +1055,21 @@ export async function registerRoutes(
     }
 
     const userId = (req.user as any).id;
-    const currentUser = await storage.getUser(userId);
-    if (!currentUser || currentUser.balance < bet) {
+    const debitedUser = await storage.debitUserBalanceIfSufficient(userId, bet);
+    if (!debitedUser) {
       return res.status(400).json({ message: "Insufficient balance" });
     }
 
     const { mineCount, multiplier } = settings[difficulty as keyof typeof settings];
     const minePositions = new Set<number>();
     while (minePositions.size < mineCount) {
-      minePositions.add(Math.floor(Math.random() * 25));
+      minePositions.add(randomInt(0, 25));
     }
     const grid = Array.from({ length: 25 }, (_, index) => minePositions.has(index) ? 1 : 0);
-    const selectedCell = Math.floor(Math.random() * 25);
+    const selectedCell = randomInt(0, 25);
     const won = grid[selectedCell] === 0;
     const payout = won ? Math.round(bet * multiplier) : 0;
 
-    await storage.updateUserBalance(userId, -bet);
     await storage.createTransaction(userId, -bet, "loss", `Mines game bet (${difficulty})`);
     if (won) {
       await storage.updateUserBalance(userId, payout);
@@ -995,7 +1081,7 @@ export async function registerRoutes(
       gameId: randomBytes(16).toString("hex"),
       won,
       payout,
-      newBalance: updatedUser?.balance || 0,
+      newBalance: updatedUser?.balance ?? debitedUser.balance,
       grid,
     });
   });
@@ -1048,14 +1134,30 @@ export async function registerRoutes(
   });
 
   // User - Update Email
-  app.patch("/api/user/email", async (req, res) => {
+  app.patch("/api/user/email", passwordChangeLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Not authenticated" });
     try {
-      const { email } = req.body;
-      if (!email || !email.includes("@")) return res.status(400).json({ message: "Valid email required" });
-      const user = await storage.updateUser((req.user as any).id, { email });
-      res.json(user);
+      const normalizedEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+      if (!normalizedEmail || normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        return res.status(400).json({ message: "Valid email required" });
+      }
+      if (!currentPassword) {
+        return res.status(400).json({ message: "Current password is required to change your email" });
+      }
+      const userId = (req.user as any).id;
+      const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
+      if (!currentUser) return res.status(404).json({ message: "User not found" });
+      if (isConfiguredAdminEmail(normalizedEmail) && currentUser.role !== "admin") {
+        return res.status(403).json({ message: "This email address is reserved." });
+      }
+      const isMatch = await comparePassword(currentPassword, currentUser.password);
+      if (!isMatch) return res.status(400).json({ message: "Current password is incorrect" });
+
+      const user = await storage.updateUser(userId, { email: normalizedEmail });
+      res.json(toPublicUser(user as any));
     } catch (e: any) {
+      if (e?.code === "23505") return res.status(409).json({ message: "That email is already in use" });
       res.status(400).json({ message: e.message });
     }
   });
@@ -1209,7 +1311,7 @@ export async function registerRoutes(
     res.json(history.rows);
   });
 
-  app.post("/api/user/free-card/claim", async (req, res) => {
+  app.post("/api/user/free-card/claim", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     const userId = Number((req.user as any).id);
     const quantity = Number(req.body?.quantity);
@@ -1292,16 +1394,18 @@ export async function registerRoutes(
     try {
       const { currentPassword, newPassword } = req.body;
       if (!currentPassword || !newPassword) return res.status(400).json({ message: "Both passwords required" });
-      if (typeof newPassword !== "string" || newPassword.length < MIN_PASSWORD_LENGTH) {
-        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      if (typeof newPassword !== "string" || newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > 512) {
+        return res.status(400).json({ message: `Password must be between ${MIN_PASSWORD_LENGTH} and 512 characters` });
       }
-      const [currentUser] = await db.select().from(users).where(eq(users.id, (req.user as any).id));
+      const userId = (req.user as any).id;
+      const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
       if (!currentUser) return res.status(404).json({ message: "User not found" });
       const isMatch = await comparePassword(currentPassword, currentUser.password);
       if (!isMatch) return res.status(400).json({ message: "Current password is incorrect" });
       const hashed = await hashPassword(newPassword);
-      await storage.updateUser((req.user as any).id, { password: hashed });
-      console.info(`[security] password changed for user ${(req.user as any).id}`);
+      await storage.updateUser(userId, { password: hashed });
+      await revokeUserSessions(userId, (req as any).sessionID);
+      console.info(`[security] password changed for user ${userId}`);
       res.json({ success: true });
     } catch (e: any) {
       res.status(400).json({ message: e.message });
@@ -1314,13 +1418,14 @@ export async function registerRoutes(
       return res.status(401).json({ message: "Unauthorized" });
     }
     try {
-      const orderId = Number(req.params.id);
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) return res.status(400).json({ message: "Invalid order ID" });
       // Accept either deliveryContents (per-product map) or legacy deliveryContent (string)
       let content: string;
       if (req.body.deliveryContents && typeof req.body.deliveryContents === "object") {
         content = JSON.stringify(req.body.deliveryContents);
       } else {
-        content = req.body.deliveryContent || "";
+        content = typeof req.body.deliveryContent === "string" ? req.body.deliveryContent : "";
       }
       const order = await storage.updateOrderDelivery(orderId, content);
       res.json(order);
@@ -1335,8 +1440,15 @@ export async function registerRoutes(
       return res.status(401).json({ message: "Unauthorized" });
     }
     try {
-      const user = await storage.banUser(Number(req.params.id));
-      res.json(user);
+      const targetId = parsePositiveId(req.params.id);
+      if (!targetId) return res.status(400).json({ message: "Invalid user ID" });
+      if (targetId === (req.user as any).id) return res.status(403).json({ message: "Cannot ban your own account" });
+      const target = await storage.getUser(targetId);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (isConfiguredAdminEmail(target.email)) return res.status(403).json({ message: "Protected admin account cannot be banned" });
+      const user = await storage.banUser(targetId);
+      await revokeUserSessions(targetId);
+      res.json(toPublicUser(user as any));
     } catch (e: any) {
       res.status(400).json({ message: e.message });
     }
@@ -1348,8 +1460,11 @@ export async function registerRoutes(
       return res.status(401).json({ message: "Unauthorized" });
     }
     try {
-      const user = await storage.unbanUser(Number(req.params.id));
-      res.json(user);
+      const targetId = parsePositiveId(req.params.id);
+      if (!targetId) return res.status(400).json({ message: "Invalid user ID" });
+      const user = await storage.unbanUser(targetId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+      res.json(toPublicUser(user as any));
     } catch (e: any) {
       res.status(400).json({ message: e.message });
     }
@@ -1360,18 +1475,45 @@ export async function registerRoutes(
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const userId = (req.user as any).id;
-      const { telegramUsername, channelLink, channelName, agreedToTerms } = req.body;
+      const rawUsername = typeof req.body?.telegramUsername === "string" ? req.body.telegramUsername.trim().replace(/^@+/, "") : "";
+      const channelName = typeof req.body?.channelName === "string" ? req.body.channelName.trim() : "";
+      const channelLink = typeof req.body?.channelLink === "string" ? req.body.channelLink.trim() : "";
+      const agreedToTerms = req.body?.agreedToTerms === true;
       if (!agreedToTerms) return res.status(400).json({ message: "Must agree to terms" });
+      if (!/^[a-zA-Z0-9_]{2,64}$/.test(rawUsername)) {
+        return res.status(400).json({ message: "Enter a valid Telegram username" });
+      }
+      if (!channelName || channelName.length > 100) {
+        return res.status(400).json({ message: "Channel name must be 1–100 characters" });
+      }
+      const safeChannelLink = sanitizeImageOrLinkUrl(channelLink, false);
+      if (!safeChannelLink || safeChannelLink.length > 300) {
+        return res.status(400).json({ message: "Channel link must be a valid HTTP or HTTPS URL" });
+      }
       const existing = await db.select().from(verifications).where(eq(verifications.userId, userId));
       if (existing.length > 0) {
         const existingStatus = existing[0].status;
         if (existingStatus === "approved") {
           return res.status(400).json({ message: "Already verified" });
         }
-        const [updated] = await db.update(verifications).set({ telegramUsername, channelLink, channelName, agreedToTerms, status: "pending" as any, adminNote: "", termMessage: "" }).where(eq(verifications.userId, userId)).returning();
+        const [updated] = await db.update(verifications).set({
+          telegramUsername: rawUsername,
+          channelLink: safeChannelLink,
+          channelName,
+          agreedToTerms: true,
+          status: "pending" as any,
+          adminNote: "",
+          termMessage: "",
+        }).where(eq(verifications.userId, userId)).returning();
         return res.json(updated);
       }
-      const [verif] = await db.insert(verifications).values({ userId, telegramUsername, channelLink, channelName, agreedToTerms }).returning();
+      const [verif] = await db.insert(verifications).values({
+        userId,
+        telegramUsername: rawUsername,
+        channelLink: safeChannelLink,
+        channelName,
+        agreedToTerms: true,
+      }).returning();
       res.status(201).json(verif);
     } catch (e: any) {
       res.status(400).json({ message: e.message });
@@ -1627,13 +1769,36 @@ export async function registerRoutes(
 
   app.patch("/api/admin/products/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const product = await storage.updateProduct(Number(req.params.id), req.body);
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid product ID" });
+    const updates: Record<string, unknown> = {};
+    if (req.body?.name !== undefined) {
+      const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "Invalid product name" });
+      updates.name = name;
+    }
+    if (req.body?.description !== undefined) {
+      if (typeof req.body.description !== "string") return res.status(400).json({ message: "Invalid description" });
+      updates.description = req.body.description.trim().slice(0, 5000);
+    }
+    if (req.body?.image !== undefined) {
+      const safeImage = sanitizeImageOrLinkUrl(req.body.image, true);
+      if (safeImage === null) return res.status(400).json({ message: "Invalid image URL" });
+      updates.image = safeImage;
+    }
+    if (typeof req.body?.active === "boolean") updates.active = req.body.active;
+    if (typeof req.body?.pinned === "boolean") updates.pinned = req.body.pinned;
+    if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid fields provided" });
+    const product = await storage.updateProduct(id, updates as any);
+    if (!product) return res.status(404).json({ message: "Product not found" });
     res.json(product);
   });
 
   app.delete("/api/admin/products/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    await storage.deleteProduct(Number(req.params.id));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid product ID" });
+    await storage.deleteProduct(id);
     res.json({ success: true });
   });
 
@@ -1701,26 +1866,70 @@ export async function registerRoutes(
 
   app.patch("/api/admin/variants/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const variant = await storage.updateVariant(Number(req.params.id), req.body);
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid variant ID" });
+    const updates: Record<string, unknown> = {};
+    if (req.body?.name !== undefined) {
+      const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "Invalid variant name" });
+      updates.name = name;
+    }
+    if (req.body?.price !== undefined) {
+      const price = Number(req.body.price);
+      if (!Number.isSafeInteger(price) || price < 0 || price > 100_000_000) return res.status(400).json({ message: "Invalid price" });
+      updates.price = price;
+    }
+    if (req.body?.comparePrice !== undefined) {
+      if (req.body.comparePrice === null || req.body.comparePrice === "") {
+        updates.comparePrice = null;
+      } else {
+        const comparePrice = Number(req.body.comparePrice);
+        if (!Number.isSafeInteger(comparePrice) || comparePrice < 0 || comparePrice > 100_000_000) return res.status(400).json({ message: "Invalid compare price" });
+        updates.comparePrice = comparePrice;
+      }
+    }
+    if (req.body?.minQuantity !== undefined) {
+      const minQuantity = Number(req.body.minQuantity);
+      if (!Number.isSafeInteger(minQuantity) || minQuantity < 1 || minQuantity > 1000) return res.status(400).json({ message: "Invalid minQuantity" });
+      updates.minQuantity = minQuantity;
+    }
+    if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid fields provided" });
+    const variant = await storage.updateVariant(id, updates as any);
+    if (!variant) return res.status(404).json({ message: "Variant not found" });
     res.json(variant);
   });
 
   app.delete("/api/admin/variants/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    await storage.deleteVariant(Number(req.params.id));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid variant ID" });
+    await storage.deleteVariant(id);
     res.json({ success: true });
   });
 
   app.post("/api/admin/stock", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const item = await storage.addSingleStockItem(req.body.variantId, req.body.content);
+    const variantId = parsePositiveId(req.body?.variantId);
+    const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+    if (!variantId || !content || content.length > 50_000) {
+      return res.status(400).json({ message: "Valid variantId and content required" });
+    }
+    const item = await storage.addSingleStockItem(variantId, content);
     res.status(201).json(item);
   });
 
   app.post("/api/admin/stock/bulk", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const sellerId = req.body.sellerId ? Number(req.body.sellerId) : undefined;
-    const result = await storage.addStockItems(req.body.variantId, req.body.rawContent, sellerId);
+    const variantId = parsePositiveId(req.body?.variantId);
+    const rawContent = typeof req.body?.rawContent === "string" ? req.body.rawContent : "";
+    if (!variantId || !rawContent.trim() || rawContent.length > 2_000_000) {
+      return res.status(400).json({ message: "Valid variantId and rawContent required" });
+    }
+    const user = req.user as any;
+    const sellerId = user.role === "admin"
+      ? (req.body.sellerId ? parsePositiveId(req.body.sellerId) ?? undefined : undefined)
+      : Number(user.id);
+    const result = await storage.addStockItems(variantId, rawContent, sellerId);
     res.json({ addedCount: result.added, skippedCount: result.skipped });
   });
 
@@ -1750,17 +1959,145 @@ export async function registerRoutes(
     },
   );
 
-  app.get("/api/admin/telegram-drops", requireAdmin, async (_req, res) => {
+  app.get("/api/telegram/config", async (_req, res) => {
+    try {
+      const config = await getTelegramDropsConfig();
+      res.json(toPublicTelegramDropsConfig(config));
+    } catch (error) {
+      console.error("[telegram] public config lookup failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(503).json({ message: "Telegram configuration is temporarily unavailable." });
+    }
+  });
+
+  app.get("/api/admin/telegram-drops/config", requireAdmin, async (_req, res) => {
+    try {
+      const config = await getTelegramDropsConfig();
+      const botTokenConfigured = Boolean(process.env.TELEGRAM_BOT_TOKEN ?? process.env.BOT_TOKEN);
+      res.json({ config, botTokenConfigured });
+    } catch (error) {
+      console.error("[admin] Telegram drops config lookup failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(503).json({ message: "Telegram drops configuration is temporarily unavailable." });
+    }
+  });
+
+  app.put("/api/admin/telegram-drops/config", requireAdmin, async (req, res) => {
+    try {
+      const updated = await saveTelegramDropsConfig(req.body);
+      const botTokenConfigured = Boolean(process.env.TELEGRAM_BOT_TOKEN ?? process.env.BOT_TOKEN);
+      res.json({ config: updated, botTokenConfigured });
+    } catch (error: any) {
+      if (error?.name === "ZodError") {
+        const firstIssue = error.issues?.[0];
+        return res.status(400).json({
+          message: firstIssue?.message || "Invalid Telegram drops configuration.",
+          issues: error.issues,
+        });
+      }
+      console.error("[admin] Telegram drops config save failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ message: "Could not save Telegram drops configuration." });
+    }
+  });
+
+  app.post("/api/admin/telegram-drops/test-connection", requireAdmin, async (_req, res) => {
+    try {
+      const status = await inspectDropsChannelStatus();
+      res.json(status);
+    } catch (error) {
+      console.error("[admin] Telegram connection check failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ connected: false, error: "Unable to inspect Telegram channel status." });
+    }
+  });
+
+  app.post("/api/admin/telegram-drops/broadcast", requireAdmin, async (req, res) => {
+    try {
+      const schema = z.object({
+        message: z.string().trim().min(1, "Message is required").max(3500, "Message must be 3,500 characters or fewer"),
+        buttonLabel: z.string().trim().max(40).optional(),
+        buttonUrl: z.string().trim().max(300).optional(),
+        silent: z.boolean().optional(),
+        protectContent: z.boolean().optional(),
+        pin: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: parsed.error.issues[0]?.message || "Invalid broadcast payload." });
+      }
+      if (parsed.data.buttonUrl && !/^https?:\/\//i.test(parsed.data.buttonUrl) && !/^tg:\/\//i.test(parsed.data.buttonUrl)) {
+        return res.status(400).json({ message: "Button URL must start with http://, https://, or tg://" });
+      }
+
+      const result = await postToDropsChannel(parsed.data);
+      if (!result.ok) {
+        return res.status(400).json({ message: result.error });
+      }
+
+      const history = await appendBroadcastHistory({
+        id: randomBytes(8).toString("hex"),
+        message: parsed.data.message,
+        buttonLabel: parsed.data.buttonLabel || undefined,
+        buttonUrl: parsed.data.buttonUrl || undefined,
+        channelId: result.chatId,
+        messageId: result.messageId,
+        pinned: Boolean(parsed.data.pin),
+        sentAt: new Date().toISOString(),
+        sentBy: (req.user as any)?.email || (req.user as any)?.username || "admin",
+      });
+
+      res.json({ ok: true, chatId: result.chatId, messageId: result.messageId, broadcastHistory: history });
+    } catch (error) {
+      console.error("[admin] Telegram channel broadcast failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ message: "Failed to broadcast message to Telegram channel." });
+    }
+  });
+
+  app.get("/api/admin/telegram-drops", requireAdmin, async (req, res) => {
     try {
       await ensureDropSchema();
-      const result = await pool.query(`
+      const filter = typeof req.query.filter === "string" ? req.query.filter : "all";
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+
+      const summaryRes = await pool.query(`
         SELECT
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE claimed_by IS NULL AND claimed_chat_id IS NULL)::int AS available,
           COUNT(*) FILTER (WHERE claimed_by IS NOT NULL OR claimed_chat_id IS NOT NULL)::int AS claimed
         FROM telegram_license_drops
       `);
-      res.json(result.rows[0] ?? { total: 0, available: 0, claimed: 0 });
+
+      const conditions: string[] = [];
+      const params: any[] = [];
+      if (filter === "available") {
+        conditions.push("claimed_by IS NULL AND claimed_chat_id IS NULL");
+      } else if (filter === "claimed") {
+        conditions.push("(claimed_by IS NOT NULL OR claimed_chat_id IS NOT NULL)");
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        conditions.push(`(license_key ILIKE $${params.length} OR COALESCE(claimed_chat_id, '') ILIKE $${params.length})`);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+      const itemsRes = await pool.query(
+        `SELECT
+           id,
+           license_key AS "licenseKey",
+           created_by_chat_id AS "createdByChatId",
+           claimed_chat_id AS "claimedChatId",
+           claimed_at AS "claimedAt",
+           created_at AS "createdAt"
+         FROM telegram_license_drops
+         ${whereClause}
+         ORDER BY (claimed_by IS NULL AND claimed_chat_id IS NULL) DESC, id DESC
+         LIMIT 150`,
+        params,
+      );
+
+      const broadcastHistory = await getBroadcastHistory();
+      res.json({
+        ...(summaryRes.rows[0] ?? { total: 0, available: 0, claimed: 0 }),
+        items: itemsRes.rows,
+        broadcastHistory,
+      });
     } catch (error) {
       console.error("[admin] Telegram drop inventory lookup failed:", error instanceof Error ? error.message : "unknown error");
       res.status(503).json({ message: "Drop inventory is temporarily unavailable." });
@@ -1775,12 +2112,23 @@ export async function registerRoutes(
       limit: `${MAX_LICENSE_FILE_BYTES}b`,
     }),
     async (req, res) => {
-      if (typeof req.body !== "string") {
-        return res.status(400).json({ message: "Upload a .txt or .csv file with one drop per line." });
+      const rawText =
+        typeof req.body === "string"
+          ? req.body
+          : req.body && typeof req.body === "object" && typeof (req.body as any).text === "string"
+            ? (req.body as any).text
+            : null;
+      if (rawText === null) {
+        return res.status(400).json({ message: "Upload a .txt/.csv file or paste one drop per line." });
       }
+      const announceOverride =
+        req.query.announce === "1" ||
+        req.query.announce === "true" ||
+        Boolean(req.body && typeof req.body === "object" && (req.body as any).announce === true);
+
       let keys: string[];
       try {
-        keys = parseLicenseKeyFile(req.body);
+        keys = parseLicenseKeyFile(rawText);
       } catch (error) {
         return res.status(400).json({
           message: error instanceof Error ? error.message : "Invalid drop file.",
@@ -1796,10 +2144,47 @@ export async function registerRoutes(
            RETURNING id`,
           [keys, Number((req.user as any).id)],
         );
+        const addedCount = result.rowCount ?? 0;
+        const stockRes = await pool.query(
+          `SELECT COUNT(*)::int AS available FROM telegram_license_drops WHERE claimed_by IS NULL AND claimed_chat_id IS NULL`,
+        );
+        const availableCount = Number(stockRes.rows[0]?.available ?? 0);
+
+        let announced = false;
+        let announceError: string | undefined;
+        if (addedCount > 0) {
+          const cfg = await getTelegramDropsConfig();
+          if (announceOverride || cfg.autoPostRestock) {
+            if (announceOverride && !cfg.autoPostRestock) {
+              const postRes = await postToDropsChannel({
+                message: renderTelegramTemplate(cfg.autoPostTemplate, {
+                  brandName: cfg.brandName,
+                  addedCount,
+                  availableCount,
+                  keyword: cfg.requiredNameKeyword,
+                  claimLimit: cfg.claimLimitPerWindow,
+                  windowHours: cfg.claimWindowHours,
+                  dailyReward: `$${(cfg.dailyRewardCents / 100).toFixed(2)}`,
+                  referralBonus: `$${(cfg.dailyReferralStartBonusCents / 100).toFixed(2)}`,
+                }),
+              });
+              announced = postRes.ok;
+              if (!postRes.ok) announceError = postRes.error;
+            } else {
+              const postRes = await autoPostRestockAnnouncement(addedCount, availableCount);
+              announced = Boolean(postRes?.ok);
+              if (postRes && !postRes.ok) announceError = postRes.error;
+            }
+          }
+        }
+
         res.json({
-          addedCount: result.rowCount ?? 0,
-          skippedCount: keys.length - (result.rowCount ?? 0),
+          addedCount,
+          skippedCount: keys.length - addedCount,
           keyCount: keys.length,
+          availableCount,
+          announced,
+          announceError,
         });
       } catch (error: any) {
         console.error(
@@ -1812,22 +2197,83 @@ export async function registerRoutes(
     },
   );
 
+  app.delete("/api/admin/telegram-drops/:id", requireAdmin, async (req, res) => {
+    try {
+      await ensureDropSchema();
+      const dropId = Number(req.params.id);
+      if (!Number.isInteger(dropId) || dropId <= 0) {
+        return res.status(400).json({ message: "Invalid drop ID." });
+      }
+      const deleted = await pool.query(
+        `DELETE FROM telegram_license_drops
+         WHERE id = $1 AND claimed_by IS NULL AND claimed_chat_id IS NULL
+         RETURNING id`,
+        [dropId],
+      );
+      if (deleted.rowCount === 0) {
+        return res.status(404).json({ message: "Unclaimed drop not found (already claimed drops cannot be individually deleted)." });
+      }
+      res.json({ ok: true, id: dropId });
+    } catch (error) {
+      console.error("[admin] Telegram drop delete failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ message: "Could not delete drop." });
+    }
+  });
+
+  app.post("/api/admin/telegram-drops/clear", requireAdmin, async (req, res) => {
+    try {
+      await ensureDropSchema();
+      const scope = req.body?.scope;
+      if (scope !== "claimed" && scope !== "unclaimed" && scope !== "all") {
+        return res.status(400).json({ message: "Scope must be claimed, unclaimed, or all." });
+      }
+      let deletedCount = 0;
+      if (scope === "unclaimed") {
+        const resDel = await pool.query(
+          `DELETE FROM telegram_license_drops WHERE claimed_by IS NULL AND claimed_chat_id IS NULL`,
+        );
+        deletedCount = resDel.rowCount ?? 0;
+      } else if (scope === "claimed") {
+        await pool.query(
+          `DELETE FROM telegram_license_claims WHERE drop_id IN (SELECT id FROM telegram_license_drops WHERE claimed_by IS NOT NULL OR claimed_chat_id IS NOT NULL)`,
+        );
+        const resDel = await pool.query(
+          `DELETE FROM telegram_license_drops WHERE claimed_by IS NOT NULL OR claimed_chat_id IS NOT NULL`,
+        );
+        deletedCount = resDel.rowCount ?? 0;
+      } else {
+        await pool.query(`DELETE FROM telegram_license_claims`);
+        const resDel = await pool.query(`DELETE FROM telegram_license_drops`);
+        deletedCount = resDel.rowCount ?? 0;
+      }
+      res.json({ ok: true, deletedCount });
+    } catch (error) {
+      console.error("[admin] Telegram drops bulk clear failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ message: "Could not clear drops." });
+    }
+  });
+
   app.get("/api/admin/stock/:variantId", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const items = await storage.getStockItems(Number(req.params.variantId));
+    const variantId = parsePositiveId(req.params.variantId);
+    if (!variantId) return res.status(400).json({ message: "Invalid variant ID" });
+    const items = await storage.getStockItems(variantId);
     res.json(items);
   });
 
   app.delete("/api/admin/stock/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    await storage.deleteStockItem(Number(req.params.id));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid stock item ID" });
+    await storage.deleteStockItem(id);
     res.json({ success: true });
   });
 
-  // Admin/Worker - Get all orders
+  // Admin - Get all orders (staff workers use /api/worker/orders)
   app.get("/api/admin/orders", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const allOrders = await storage.getAllOrders();
+    const isAdmin = (req.user as any).role === "admin";
+    const allOrders = await storage.getAllOrders({ includeUserEmail: isAdmin });
     res.json(allOrders);
   });
 
@@ -1836,16 +2282,19 @@ export async function registerRoutes(
   app.get("/api/worker/orders", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
     try {
-      res.json(await storage.getAllOrders());
+      const isAdmin = (req.user as any).role === "admin";
+      res.json(await storage.getAllOrders({ includeUserEmail: isAdmin }));
     } catch (error) {
       console.error("[worker orders] failed to load:", error);
       res.status(500).json({ message: "Unable to load orders right now." });
     }
   });
 
-  // Admin/Worker - Get all users
+  // Admin only - Get all users
   app.get("/api/admin/users", async (req, res) => {
-    if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
+    if (!req.isAuthenticated() || (req.user as any).role !== "admin") {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
     const allUsers = await storage.getAllUsers();
     res.json(allUsers.map(u => toPublicUser(u as any)));
   });
@@ -1975,23 +2424,62 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const targetId = Number(req.params.id);
+    const targetId = parsePositiveId(req.params.id);
+    if (!targetId) return res.status(400).json({ message: "Invalid user ID" });
     const target = await storage.getUser(targetId);
-    if (target && target.id === (req.user as any).id) return res.status(403).json({ message: "Cannot modify your own account" });
-    const { isBanned, role, email } = req.body;
-    const user = await storage.updateUser(targetId, { isBanned, role, email });
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (target.id === (req.user as any).id) return res.status(403).json({ message: "Cannot modify your own account" });
+
+    const updates: Partial<{ isBanned: boolean; role: "user" | "admin"; email: string }> = {};
+    if (req.body?.isBanned !== undefined) {
+      if (typeof req.body.isBanned !== "boolean") return res.status(400).json({ message: "isBanned must be a boolean" });
+      if (req.body.isBanned && isConfiguredAdminEmail(target.email)) {
+        return res.status(403).json({ message: "Protected admin account cannot be banned" });
+      }
+      updates.isBanned = req.body.isBanned;
+    }
+    if (req.body?.role !== undefined) {
+      if (!["user", "admin"].includes(req.body.role)) return res.status(400).json({ message: "Invalid role" });
+      if (req.body.role !== "admin" && isConfiguredAdminEmail(target.email)) {
+        return res.status(403).json({ message: "Protected admin account cannot be demoted" });
+      }
+      updates.role = req.body.role;
+    }
+    if (req.body?.email !== undefined) {
+      const email = typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ message: "Invalid email address" });
+      }
+      updates.email = email;
+    }
+    if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid fields provided" });
+
+    const user = await storage.updateUser(targetId, updates);
+    if (updates.isBanned === true) {
+      await revokeUserSessions(targetId);
+    }
     res.json(toPublicUser(user as any));
   });
 
   app.post("/api/admin/users/:id/balance", async (req, res) => {
-    if (!req.isAuthenticated() || ((req.user as any).role !== 'admin' && !(req.user as any).isWorker)) {
+    if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const user = await storage.updateUserBalance(Number(req.params.id), req.body.amount);
-    if (req.body.amount > 0) {
-      await storage.updateProtectedBalance(Number(req.params.id), req.body.amount);
+    const targetId = parsePositiveId(req.params.id);
+    const amount = Number(req.body?.amount);
+    if (!targetId || !Number.isSafeInteger(amount) || amount === 0 || Math.abs(amount) > 100_000_000) {
+      return res.status(400).json({ message: "Enter a valid non-zero integer amount in cents." });
     }
-    await storage.createTransaction(Number(req.params.id), req.body.amount, "admin_adjustment", "Admin balance adjustment");
+    const existing = await storage.getUser(targetId);
+    if (!existing) return res.status(404).json({ message: "User not found" });
+    if (existing.balance + amount < 0) {
+      return res.status(400).json({ message: "Adjustment would result in a negative balance." });
+    }
+    const user = await storage.updateUserBalance(targetId, amount);
+    if (amount > 0) {
+      await storage.updateProtectedBalance(targetId, amount);
+    }
+    await storage.createTransaction(targetId, amount, "admin_adjustment", "Admin balance adjustment");
     res.json(toPublicUser(user as any));
   });
 
@@ -2000,8 +2488,12 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const userId = Number(req.params.id);
-    const newBalance = Math.round(Number(req.body.balance) * 100); // dollars → cents
+    const userId = parsePositiveId(req.params.id);
+    const balanceDollars = Number(req.body?.balance);
+    if (!userId || !Number.isFinite(balanceDollars) || balanceDollars < 0 || balanceDollars > 1_000_000) {
+      return res.status(400).json({ message: "Enter a valid balance between $0.00 and $1,000,000.00" });
+    }
+    const newBalance = Math.round(balanceDollars * 100); // dollars → cents
     const existing = await storage.getUser(userId);
     if (!existing) return res.status(404).json({ message: "User not found" });
     const delta = newBalance - existing.balance;
@@ -2016,9 +2508,15 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const userId = Number(req.params.id);
-    const { role } = req.body;
-    if (!["user", "admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+    const userId = parsePositiveId(req.params.id);
+    const { role } = req.body ?? {};
+    if (!userId || !["user", "admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+    if (userId === (req.user as any).id) return res.status(403).json({ message: "Cannot modify your own role" });
+    const target = await storage.getUser(userId);
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (role !== "admin" && isConfiguredAdminEmail(target.email)) {
+      return res.status(403).json({ message: "Protected admin account cannot be demoted" });
+    }
     await db.update(users).set({ role } as any).where(eq(users.id, userId));
     const updated = await storage.getUser(userId);
     res.json(toPublicUser(updated as any));
@@ -2029,9 +2527,13 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const userId = Number(req.params.id);
-    const { isWorker } = req.body;
-    await db.update(users).set({ isWorker: Boolean(isWorker) } as any).where(eq(users.id, userId));
+    const userId = parsePositiveId(req.params.id);
+    if (!userId || typeof req.body?.isWorker !== "boolean") {
+      return res.status(400).json({ message: "Valid userId and boolean isWorker required" });
+    }
+    const target = await storage.getUser(userId);
+    if (!target) return res.status(404).json({ message: "User not found" });
+    await db.update(users).set({ isWorker: Boolean(req.body.isWorker) } as any).where(eq(users.id, userId));
     const updated = await storage.getUser(userId);
     res.json(toPublicUser(updated as any));
   });
@@ -2042,13 +2544,13 @@ export async function registerRoutes(
       return res.status(401).json({ message: "Unauthorized" });
     }
 
-    const userId = Number(req.params.id);
+    const userId = parsePositiveId(req.params.id);
     const { newPassword } = req.body ?? {};
-    if (!Number.isInteger(userId) || userId <= 0) {
+    if (!userId) {
       return res.status(400).json({ message: "Invalid user" });
     }
-    if (typeof newPassword !== "string" || newPassword.length < MIN_PASSWORD_LENGTH) {
-      return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+    if (typeof newPassword !== "string" || newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > 512) {
+      return res.status(400).json({ message: `Password must be between ${MIN_PASSWORD_LENGTH} and 512 characters` });
     }
 
     const target = await storage.getUser(userId);
@@ -2056,6 +2558,7 @@ export async function registerRoutes(
 
     const hashed = await hashPassword(newPassword);
     await storage.updateUser(userId, { password: hashed });
+    await revokeUserSessions(userId);
     console.info(`[security] admin ${(req.user as any).id} changed password for user ${userId}`);
     res.json({ success: true });
   });
@@ -2103,11 +2606,13 @@ export async function registerRoutes(
   app.post("/api/discount/validate", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
-      const { code, cartTotal } = req.body;
-      if (!code || typeof code !== "string") return res.status(400).json({ message: "Code required" });
+      const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
+      const cartTotal = Number(req.body?.cartTotal);
+      if (!code || code.length > 64) return res.status(400).json({ message: "Code required" });
+      if (!Number.isSafeInteger(cartTotal) || cartTotal < 0) return res.status(400).json({ message: "Invalid cart total" });
 
       const [dc] = await db.select().from(discountCodes)
-        .where(eq(discountCodes.code, code.toUpperCase().trim()));
+        .where(eq(discountCodes.code, code));
 
       if (!dc || !dc.isActive) return res.status(404).json({ message: "Invalid or inactive code" });
       if (dc.expiresAt && new Date(dc.expiresAt) < new Date()) return res.status(400).json({ message: "This code has expired" });
@@ -2137,18 +2642,38 @@ export async function registerRoutes(
   app.post("/api/admin/discount-codes", async (req, res) => {
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') return res.status(401).json({ message: "Unauthorized" });
     try {
-      const { code, type, value, minOrder, maxUses, expiresAt } = req.body;
-      if (!code || !type || !value) return res.status(400).json({ message: "Code, type, and value required" });
+      const { code, type, value, minOrder, maxUses, expiresAt } = req.body ?? {};
+      const cleanCode = typeof code === "string" ? code.trim().toUpperCase() : "";
+      if (!cleanCode || cleanCode.length > 64 || !type || value === undefined || value === null || value === "") {
+        return res.status(400).json({ message: "Code, type, and value required" });
+      }
       if (!["percent", "fixed"].includes(type)) return res.status(400).json({ message: "Type must be percent or fixed" });
-      if (type === "percent" && (value < 1 || value > 100)) return res.status(400).json({ message: "Percent must be 1–100" });
+      const parsedValue = type === "fixed" ? Math.round(Number(value) * 100) : Math.floor(Number(value));
+      if (!Number.isSafeInteger(parsedValue) || parsedValue < 1 || (type === "percent" && parsedValue > 100) || (type === "fixed" && parsedValue > 100_000_000)) {
+        return res.status(400).json({ message: type === "percent" ? "Percent must be 1–100" : "Fixed discount must be positive" });
+      }
+      const parsedMinOrder = minOrder ? Math.round(Number(minOrder) * 100) : 0;
+      if (!Number.isSafeInteger(parsedMinOrder) || parsedMinOrder < 0) {
+        return res.status(400).json({ message: "Minimum order must be non-negative" });
+      }
+      const parsedMaxUses = maxUses !== undefined && maxUses !== null && maxUses !== "" ? Number(maxUses) : null;
+      if (parsedMaxUses !== null && (!Number.isSafeInteger(parsedMaxUses) || parsedMaxUses < 1)) {
+        return res.status(400).json({ message: "Max uses must be a positive integer" });
+      }
+      let parsedExpiresAt: Date | null = null;
+      if (expiresAt) {
+        const d = new Date(expiresAt);
+        if (Number.isNaN(d.getTime())) return res.status(400).json({ message: "Invalid expiration date" });
+        parsedExpiresAt = d;
+      }
 
       const [dc] = await db.insert(discountCodes).values({
-        code: code.toUpperCase().trim(),
+        code: cleanCode,
         type,
-        value: type === "fixed" ? Math.round(parseFloat(value) * 100) : parseInt(value),
-        minOrder: minOrder ? Math.round(parseFloat(minOrder) * 100) : 0,
-        maxUses: maxUses ? parseInt(maxUses) : null,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
+        value: parsedValue,
+        minOrder: parsedMinOrder,
+        maxUses: parsedMaxUses,
+        expiresAt: parsedExpiresAt,
       }).returning();
       res.status(201).json(dc);
     } catch (e: any) {
@@ -2160,13 +2685,17 @@ export async function registerRoutes(
   // Admin: toggle active / delete discount code
   app.patch("/api/admin/discount-codes/:id", async (req, res) => {
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') return res.status(401).json({ message: "Unauthorized" });
-    const [dc] = await db.update(discountCodes).set({ isActive: req.body.isActive }).where(eq(discountCodes.id, Number(req.params.id))).returning();
+    const id = parsePositiveId(req.params.id);
+    if (!id || typeof req.body?.isActive !== "boolean") return res.status(400).json({ message: "Invalid request" });
+    const [dc] = await db.update(discountCodes).set({ isActive: req.body.isActive }).where(eq(discountCodes.id, id)).returning();
     res.json(dc);
   });
 
   app.delete("/api/admin/discount-codes/:id", async (req, res) => {
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') return res.status(401).json({ message: "Unauthorized" });
-    await db.delete(discountCodes).where(eq(discountCodes.id, Number(req.params.id)));
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid ID" });
+    await db.delete(discountCodes).where(eq(discountCodes.id, id));
     res.json({ success: true });
   });
 
@@ -2548,19 +3077,46 @@ export async function registerRoutes(
       }
     });
 
-    res.json(rows.map((r: any) => ({
-      id: r.id, cardNumber: r.card_number, maskedCard: r.masked_card,
-       expiry: r.expiry, cvv: r.cvv, country: r.bin_data?.country ?? r.country, extras: r.extras,
-       price: r.price, hrPercent: r.base_hr_percent ?? r.hr_percent ?? 80, isSold: r.is_sold, isFirstHand: r.is_first_hand,
-       userId: r.user_id ?? null, createdAt: r.created_at,
-      binData: r.bin_data ?? null,
-       baseId: r.base_id ?? null, baseName: r.base_name ?? null,
-         baseUploaderName: r.base_seller_name || r.base_creator_name || r.base_owner_name || null,
-         baseUploaderType: r.base_id == null || !r.base_created_by_id && !r.base_owner_id && !r.base_creator_role
-           ? null
-           : (r.base_creator_role === "admin" || (r.base_created_by_id == null && r.base_owner_id == null) ? "admin" : "seller"),
-       baseRefundable: Boolean(r.base_refundable),
-    })));
+    const isStaff = user?.role === "admin" || user?.isWorker === true;
+    res.json(rows.map((r: any) => {
+      const common = {
+        id: r.id,
+        maskedCard: isStaff ? r.masked_card : sanitizeMaskedPan(r.card_number, r.masked_card),
+        country: r.bin_data?.country ?? r.country,
+        price: r.price,
+        isSold: r.is_sold,
+        isFirstHand: r.is_first_hand,
+        createdAt: r.created_at,
+        binData: r.bin_data ?? null,
+        baseId: r.base_id ?? null,
+        baseName: r.base_name ?? null,
+        baseUploaderName: r.base_seller_name || r.base_creator_name || r.base_owner_name || null,
+        baseUploaderType: r.base_id == null || (!r.base_created_by_id && !r.base_owner_id && !r.base_creator_role)
+          ? null
+          : (r.base_creator_role === "admin" || (r.base_created_by_id == null && r.base_owner_id == null) ? "admin" : "seller"),
+        baseRefundable: Boolean(r.base_refundable),
+      };
+      if (isStaff) {
+        return {
+          ...common,
+          cardNumber: r.card_number,
+          expiry: r.expiry,
+          cvv: r.cvv,
+          extras: r.extras,
+          hrPercent: r.base_hr_percent ?? r.hr_percent ?? 80,
+          userId: r.user_id ?? null,
+        };
+      }
+      const summary = extractCatalogCardSummary(r.card_number, r.extras);
+      return {
+        ...common,
+        bin: summary.bin,
+        city: summary.city,
+        state: summary.state,
+        zip: summary.zip,
+        features: summary.features,
+      };
+    }));
   });
 
   app.post("/api/cards", async (req, res) => {
@@ -2660,13 +3216,14 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:id/purchase", async (req, res) => {
+  app.post("/api/cards/:id/purchase", checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
-      const cardId = Number(req.params.id);
+      const cardId = parsePositiveId(req.params.id);
+      if (!cardId) return res.status(400).json({ message: "Invalid card ID" });
       const userId = (req.user as any).id;
       const card = await storage.getCard(cardId);
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card || card.isSold) return res.status(404).json({ message: "Card not found or already sold" });
 
       // Apply rank discount
       const rankResult = await db.select({ total: sql<number>`COALESCE(SUM(amount), 0)` })
@@ -2676,13 +3233,12 @@ export async function registerRoutes(
       const rankPct = totalDeposited >= 100000 ? 10 : totalDeposited >= 50000 ? 5 : totalDeposited >= 10000 ? 2 : 0;
       const finalPrice = rankPct > 0 ? Math.max(0, Math.round(card.price * (1 - rankPct / 100))) : card.price;
 
-      const user = await storage.getUser(userId);
-      if (!user || user.balance < finalPrice) {
+      const debitedUser = await storage.debitUserBalanceIfSufficient(userId, finalPrice);
+      if (!debitedUser) {
         return res.status(400).json({ message: "Insufficient balance" });
       }
 
       await ensureUserGameTokensInitialized(Number(userId));
-      await storage.updateUserBalance(userId, -finalPrice);
       await storage.createTransaction(userId, -finalPrice, "purchase", `Purchased card ${card.maskedCard}`);
 
       let updatedCard;
@@ -2696,7 +3252,7 @@ export async function registerRoutes(
       const earnedTokens = calculateShopRewardPoints(1, finalPrice);
       const totalTokens = await awardGameTokens(Number(userId), earnedTokens);
       const updatedUser = await storage.getUser(userId);
-      res.json({ ...updatedCard, earnedTokens, tokens: totalTokens, newBalance: updatedUser?.balance ?? 0 });
+      res.json({ ...updatedCard, earnedTokens, tokens: totalTokens, newBalance: updatedUser?.balance ?? debitedUser.balance });
     } catch (e: any) {
       res.status(400).json({ message: e.message });
     }
@@ -2710,7 +3266,9 @@ export async function registerRoutes(
 
   app.delete("/api/admin/cards/:id", async (req, res) => {
     if (!isAdminOrWorker(req)) return res.status(401).json({ message: "Unauthorized" });
-    const card = await storage.getCard(Number(req.params.id));
+    const cardId = parsePositiveId(req.params.id);
+    if (!cardId) return res.status(400).json({ message: "Invalid card ID" });
+    const card = await storage.getCard(cardId);
     const user = req.user as any;
     if (!card) return res.status(404).json({ message: "Card not found" });
     if (user.role !== "admin") {
@@ -2725,9 +3283,36 @@ export async function registerRoutes(
   });
 
   // Support
-  app.post("/api/support", async (req, res) => {
+  app.post("/api/support", checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
-    const ticket = await storage.createSupportTicket({ ...req.body, userId: (req.user as any).id });
+    const userId = Number((req.user as any).id);
+    const orderIdRaw = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
+    const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "";
+    const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
+    const imageUrl = sanitizeImageOrLinkUrl(req.body?.imageUrl ?? "", true);
+
+    if (!subject || subject.length > 200 || !description || description.length > 2000 || imageUrl === null) {
+      return res.status(400).json({ message: "Provide a valid subject (1–200 chars), message (1–2,000 chars), and safe screenshot URL." });
+    }
+    let resolvedOrderId = "GENERAL";
+    if (orderIdRaw && orderIdRaw.toUpperCase() !== "GENERAL") {
+      const [ownedOrder] = await db.select({ orderId: orders.orderId })
+        .from(orders)
+        .where(and(eq(orders.orderId, orderIdRaw), eq(orders.userId, userId)))
+        .limit(1);
+      if (!ownedOrder) {
+        return res.status(404).json({ message: "Order not found." });
+      }
+      resolvedOrderId = ownedOrder.orderId;
+    }
+
+    const ticket = await storage.createSupportTicket({
+      userId,
+      orderId: resolvedOrderId,
+      subject,
+      description,
+      imageUrl,
+    });
     res.status(201).json(ticket);
   });
 
@@ -2749,8 +3334,10 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== 'admin') {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const { action, message } = req.body;
-    const ticket = await storage.getSupportTicket(Number(req.params.id));
+    const ticketId = parsePositiveId(req.params.id);
+    if (!ticketId) return res.status(400).json({ message: "Invalid ticket ID" });
+    const { action, message } = req.body ?? {};
+    const ticket = await storage.getSupportTicket(ticketId);
     if (!ticket) return res.status(404).json({ message: "Ticket not found" });
 
     try {
@@ -2770,14 +3357,14 @@ export async function registerRoutes(
     }
 
     const newStatus = action === "refund" ? "refunded" : action === "replace" ? "replaced" : "resolved";
-    const updated = await storage.updateSupportTicket(Number(req.params.id), { 
+    const updated = await storage.updateSupportTicket(ticketId, { 
       status: newStatus,
-      adminMessage: message || ticket.adminMessage
+      adminMessage: typeof message === "string" ? message.slice(0, 2000) : ticket.adminMessage
     });
     res.json(updated);
   });
 
-  app.post("/api/orders/crypto", async (req, res) => {
+  app.post("/api/orders/crypto", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     let pendingOrderId: number | null = null;
     try {
@@ -2794,11 +3381,12 @@ export async function registerRoutes(
 
       const totalWithFee = order.total;
       const amountUsd = totalWithFee / 100;
+      const ipnCallbackUrl = `${resolvePublicBaseUrl(req)}/api/webhooks/nowpayments`;
       const payment = await createNowPaymentsPayment({
         amount: amountUsd,
         payCurrency,
         orderId: `order-${order.id}`,
-        ipnCallbackUrl: `${req.protocol}://${req.get("host")}/api/webhooks/nowpayments`,
+        ipnCallbackUrl,
       });
 
       await db.insert(cryptoPayments).values({
@@ -2836,40 +3424,42 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/payments/crypto/create", async (req, res) => {
+  app.post("/api/payments/crypto/create", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
 
     try {
-      const { amount, purpose, orderId, payCurrency } = req.body;
+      const { amount, payCurrency } = req.body ?? {};
       // amount arrives in cents from the frontend (e.g. 500 = $5.00)
-      const amountUsd = parseFloat(amount) / 100;
+      const amountCents = Math.round(Number(amount));
+      const amountUsd = amountCents / 100;
 
       if (typeof payCurrency !== "string" || !payCurrency.trim()) {
         return res.status(400).json({ message: "Choose a supported cryptocurrency." });
       }
-      if (!amountUsd || amountUsd < 1) {
+      if (!Number.isSafeInteger(amountCents) || amountCents < 100) {
         return res.status(400).json({ message: "Minimum deposit is $1" });
       }
-      if (amountUsd > 1000000000) {
-        return res.status(400).json({ message: "Maximum deposit is $1,000,000,000" });
+      if (amountCents > 100_000_000) {
+        return res.status(400).json({ message: "Maximum deposit is $1,000,000" });
       }
 
       const userId = (req.user as any).id;
+      const ipnCallbackUrl = `${resolvePublicBaseUrl(req)}/api/webhooks/nowpayments`;
       const payment = await createNowPaymentsPayment({
         amount: amountUsd,
         payCurrency,
-        orderId: orderId ? `order-${orderId}` : `deposit-${userId}-${Date.now()}`,
-        ipnCallbackUrl: `${req.protocol}://${req.get("host")}/api/webhooks/nowpayments`,
+        orderId: `deposit-${userId}-${Date.now()}`,
+        ipnCallbackUrl,
       });
 
       await db.insert(cryptoPayments).values({
         userId,
         forebitPaymentId: String(payment.payment_id),
-        amount: Math.round(amountUsd * 100),
+        amount: amountCents,
         currency: "USD",
         status: "pending",
-        purpose: purpose || "deposit",
-        orderId: orderId ? Number(orderId) : null,
+        purpose: "deposit",
+        orderId: null,
         checkoutUrl: null,
         metadata: JSON.stringify({ payment }),
       });
@@ -2980,7 +3570,7 @@ export async function registerRoutes(
 
   // Legacy alias
   app.get("/api/payments/forebit/:paymentId/status", (req, res) =>
-    res.redirect(307, `/api/payments/crypto/${req.params.paymentId}/status`));
+    res.redirect(307, `/api/payments/crypto/${encodeURIComponent(req.params.paymentId)}/status`));
 
   app.post("/api/webhooks/nowpayments", async (req, res) => {
     try {
@@ -3238,25 +3828,35 @@ export async function registerRoutes(
 
   function generateNote(): string {
     const words = ["Fuel", "Gas", "Snack", "Food", "Lunch", "Coffee"];
-    const word = words[Math.floor(Math.random() * words.length)];
-    const num = Math.floor(1000 + Math.random() * 89000);
+    const word = words[randomInt(0, words.length)];
+    const num = randomInt(1000, 90000);
     return `${word} - ${num}`;
   }
 
-  app.post("/api/orders/cashapp", async (req, res) => {
+  function parseDepositCents(rawAmount: unknown): number | null {
+    const parsed = Number(rawAmount);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) return null;
+    const cents = Math.round(parsed * 100);
+    return Number.isSafeInteger(cents) && cents >= 100 ? cents : null;
+  }
+
+  app.post("/api/orders/cashapp", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     let pendingOrderId: number | null = null;
     try {
       const userId = (req.user as any).id;
-      const { items, amount } = req.body;
+      const { items, amount } = req.body ?? {};
       const productItems = (items || []).filter((i: any) => !i.cardId && i.variantId > 0);
       const paymentNote = generateNote();
       const cashappTag = await storage.getSetting("cashapp_tag", "");
 
       // Deposit-only mode: user specifies how much they want to deposit
       if (productItems.length === 0) {
-        const depositAmount = amount ? Math.round(parseFloat(String(amount)) * 100) : 0;
-        const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+        const depositAmount = parseDepositCents(amount);
+        if (depositAmount === null) {
+          return res.status(400).json({ message: "Enter a valid deposit amount between $1.00 and $1,000,000.00" });
+        }
+        const publicOrderId = randomBytes(8).toString("hex");
         const [order] = await db.insert(orders).values({
           userId,
           orderId: publicOrderId,
@@ -3300,20 +3900,19 @@ export async function registerRoutes(
   });
 
   // ── Chime deposit ─────────────────────────────────────────────────────────
-  app.post("/api/deposits/chime", async (req, res) => {
+  app.post("/api/deposits/chime", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const enabled = await storage.getSetting("payment_method_chime", "false");
       if (enabled !== "true") return res.status(400).json({ message: "Chime deposits are not available" });
       const userId = (req.user as any).id;
-      const { amount } = req.body;
-      if (!amount || isNaN(parseFloat(String(amount))) || parseFloat(String(amount)) <= 0) {
-        return res.status(400).json({ message: "Valid amount required" });
+      const depositAmount = parseDepositCents(req.body?.amount);
+      if (depositAmount === null) {
+        return res.status(400).json({ message: "Enter a valid deposit amount between $1.00 and $1,000,000.00" });
       }
-      const depositAmount = Math.round(parseFloat(String(amount)) * 100);
       const paymentNote = generateNote();
       const handle = await storage.getSetting("chime_handle", "");
-      const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+      const publicOrderId = randomBytes(8).toString("hex");
       const [order] = await db.insert(orders).values({
         userId, orderId: publicOrderId, total: depositAmount, paidAmount: 0,
         status: "pending", paymentMethod: "Chime", paymentNote, deliveryContent: "",
@@ -3325,20 +3924,19 @@ export async function registerRoutes(
   });
 
   // ── Zelle deposit ─────────────────────────────────────────────────────────
-  app.post("/api/deposits/zelle", async (req, res) => {
+  app.post("/api/deposits/zelle", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const enabled = await storage.getSetting("payment_method_zelle", "false");
       if (enabled !== "true") return res.status(400).json({ message: "Zelle deposits are not available" });
       const userId = (req.user as any).id;
-      const { amount } = req.body;
-      if (!amount || isNaN(parseFloat(String(amount))) || parseFloat(String(amount)) <= 0) {
-        return res.status(400).json({ message: "Valid amount required" });
+      const depositAmount = parseDepositCents(req.body?.amount);
+      if (depositAmount === null) {
+        return res.status(400).json({ message: "Enter a valid deposit amount between $1.00 and $1,000,000.00" });
       }
-      const depositAmount = Math.round(parseFloat(String(amount)) * 100);
       const paymentNote = generateNote();
       const handle = await storage.getSetting("zelle_handle", "");
-      const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+      const publicOrderId = randomBytes(8).toString("hex");
       const [order] = await db.insert(orders).values({
         userId, orderId: publicOrderId, total: depositAmount, paidAmount: 0,
         status: "pending", paymentMethod: "Zelle", paymentNote, deliveryContent: "",
@@ -3350,20 +3948,19 @@ export async function registerRoutes(
   });
 
   // ── Venmo deposit ──────────────────────────────────────────────────────────
-  app.post("/api/deposits/venmo", async (req, res) => {
+  app.post("/api/deposits/venmo", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const enabled = await storage.getSetting("payment_method_venmo", "true");
       if (enabled !== "true") return res.status(400).json({ message: "Venmo deposits are not available" });
       const userId = (req.user as any).id;
-      const { amount } = req.body;
-      if (!amount || isNaN(parseFloat(String(amount))) || parseFloat(String(amount)) <= 0) {
-        return res.status(400).json({ message: "Valid amount required" });
+      const depositAmount = parseDepositCents(req.body?.amount);
+      if (depositAmount === null) {
+        return res.status(400).json({ message: "Enter a valid deposit amount between $1.00 and $1,000,000.00" });
       }
-      const depositAmount = Math.round(parseFloat(String(amount)) * 100);
       const paymentNote = generateNote();
       const handle = await storage.getSetting("venmo_handle", "");
-      const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+      const publicOrderId = randomBytes(8).toString("hex");
       const [order] = await db.insert(orders).values({
         userId, orderId: publicOrderId, total: depositAmount, paidAmount: 0,
         status: "pending", paymentMethod: "Venmo", paymentNote, deliveryContent: "",
@@ -3374,21 +3971,22 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/deposits/applepay", async (req, res) => {
+  app.post("/api/deposits/applepay", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
       const enabled = await storage.getSetting("payment_method_applepay", "false");
       if (enabled !== "true") return res.status(400).json({ message: "Apple Cash deposits are not available" });
       const userId = (req.user as any).id;
-      const { amount } = req.body;
-      const parsedAmount = Number(amount);
-      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return res.status(400).json({ message: "Valid amount required" });
+      const depositAmount = parseDepositCents(req.body?.amount);
+      if (depositAmount === null) {
+        return res.status(400).json({ message: "Enter a valid deposit amount between $1.00 and $1,000,000.00" });
+      }
       const handle = await storage.getSetting("applepay_handle", "");
       if (!handle.trim()) return res.status(400).json({ message: "Apple Cash recipient is not configured" });
       const paymentNote = generateNote();
-      const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+      const publicOrderId = randomBytes(8).toString("hex");
       const [order] = await db.insert(orders).values({
-        userId, orderId: publicOrderId, total: Math.round(parsedAmount * 100), paidAmount: 0,
+        userId, orderId: publicOrderId, total: depositAmount, paidAmount: 0,
         status: "pending", paymentMethod: "Apple Pay", paymentNote, deliveryContent: "",
       }).returning();
       res.status(201).json({ order, paymentNote, handle });
@@ -3513,10 +4111,11 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/ach/:id/purchase", async (req, res) => {
+  app.post("/api/ach/:id/purchase", checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     try {
-      const achId = Number(req.params.id);
+      const achId = parsePositiveId(req.params.id);
+      if (!achId) return res.status(400).json({ message: "Invalid ACH ID" });
       const userId = (req.user as any).id;
       const ach = await storage.getAch(achId);
       if (!ach || ach.isSold) return res.status(404).json({ message: "ACH not found or sold" });
@@ -3529,18 +4128,23 @@ export async function registerRoutes(
       const rankPct = totalDeposited >= 100000 ? 10 : totalDeposited >= 50000 ? 5 : totalDeposited >= 10000 ? 2 : 0;
       const finalPrice = rankPct > 0 ? Math.max(0, Math.round(ach.price * (1 - rankPct / 100))) : ach.price;
 
-      const user = await storage.getUser(userId);
-      if (!user || user.balance < finalPrice) {
+      const debited = await storage.debitUserBalanceIfSufficient(userId, finalPrice);
+      if (!debited) {
         return res.status(400).json({ message: "Insufficient balance" });
       }
 
       await ensureUserGameTokensInitialized(Number(userId));
-      await storage.updateUserBalance(userId, -finalPrice);
       await storage.createTransaction(userId, -finalPrice, "purchase", `Purchased ACH: ${ach.bankName}`);
 
-      await storage.purchaseAch(achId);
+      try {
+        await storage.purchaseAch(achId);
+      } catch (err) {
+        await storage.updateUserBalance(userId, finalPrice);
+        await storage.createTransaction(userId, finalPrice, "refund", `Refund: ACH ${ach.bankName} was no longer available`);
+        throw err;
+      }
 
-      const publicOrderId = Math.random().toString(36).substring(2, 15);
+      const publicOrderId = randomBytes(6).toString("hex");
       const [achOrder] = await db.insert(orders).values({
         userId,
         orderId: `ACH-${publicOrderId}`,
@@ -3574,7 +4178,9 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== "admin") {
       return res.status(403).json({ message: "Unauthorized" });
     }
-    await storage.deleteAch(Number(req.params.id));
+    const achId = parsePositiveId(req.params.id);
+    if (!achId) return res.status(400).json({ message: "Invalid ACH ID" });
+    await storage.deleteAch(achId);
     res.json({ success: true });
   });
 
@@ -3596,11 +4202,32 @@ export async function registerRoutes(
     if (!req.isAuthenticated() || (req.user as any).role !== "admin") {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    const { smtp_host, smtp_port, smtp_email, smtp_password } = req.body;
-    if (smtp_host) await storage.setSetting("smtp_host", String(smtp_host).trim());
-    if (smtp_port) await storage.setSetting("smtp_port", String(smtp_port).trim());
-    if (smtp_email) await storage.setSetting("smtp_email", String(smtp_email).trim());
-    if (smtp_password) await storage.setSetting("smtp_password", String(smtp_password));
+    const { smtp_host, smtp_port, smtp_email, smtp_password } = req.body ?? {};
+    if (smtp_host !== undefined) {
+      const host = typeof smtp_host === "string" ? smtp_host.trim() : "";
+      if (host && (!/^[a-zA-Z0-9.-]+$/.test(host) || host.length > 253)) {
+        return res.status(400).json({ message: "Invalid SMTP host" });
+      }
+      if (host) await storage.setSetting("smtp_host", host);
+    }
+    if (smtp_port !== undefined) {
+      const port = Number(smtp_port);
+      if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+        return res.status(400).json({ message: "SMTP port must be between 1 and 65535" });
+      }
+      await storage.setSetting("smtp_port", String(port));
+    }
+    if (smtp_email !== undefined) {
+      const email = typeof smtp_email === "string" ? smtp_email.trim() : "";
+      if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) {
+        return res.status(400).json({ message: "Invalid SMTP email" });
+      }
+      if (email) await storage.setSetting("smtp_email", email);
+    }
+    if (typeof smtp_password === "string" && smtp_password.length > 0) {
+      if (smtp_password.length > 512) return res.status(400).json({ message: "Invalid SMTP password" });
+      await storage.setSetting("smtp_password", smtp_password);
+    }
     res.json({ message: "SMTP settings saved" });
   });
 
@@ -3738,7 +4365,7 @@ export async function registerRoutes(
     res.json(config);
   });
 
-  app.post("/api/checker/check", async (req, res) => {
+  app.post("/api/checker/check", checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     const userId = (req.user as any).id;
     const { cards: cardList } = req.body;
@@ -3796,10 +4423,12 @@ export async function registerRoutes(
   });
 
   // === LIVE CHECK (card orders) ===
-  app.post("/api/orders/:id/live-check", async (req, res) => {
+  app.post("/api/orders/:id/live-check", checkoutLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
+    const orderIdParam = parsePositiveId(req.params.id);
+    if (!orderIdParam) return res.status(400).json({ message: "Invalid order ID" });
     const userId = (req.user as any).id;
-    const order = await storage.getOrder(Number(req.params.id));
+    const order = await storage.getOrder(orderIdParam);
     if (!order || order.userId !== userId) return res.status(404).json({ message: "Order not found" });
 
     const isCard = (order.orderId ?? "").startsWith("CARD-") || order.items?.some((i: any) => i.itemType === "card");
@@ -3810,11 +4439,6 @@ export async function registerRoutes(
     }
 
     const fee = 50;
-    const [dbUser] = await db.select().from(users).where(eq(users.id, userId));
-    if (!dbUser || dbUser.balance < fee) {
-      return res.status(400).json({ message: "Insufficient balance. Live check costs $0.50" });
-    }
-
     let cardContent = order.deliveryContent || "";
     if (!cardContent) {
       const cardItem = order.items?.find((i: any) => i.itemType === "card" && i.card);
@@ -3830,14 +4454,21 @@ export async function registerRoutes(
     const cvv = (parts[2] ?? "").trim();
 
     let expMonth: number, expYear: number;
-    if (dateRaw.length === 4) { expMonth = parseInt(dateRaw.slice(0, 2)); expYear = 2000 + parseInt(dateRaw.slice(2)); }
-    else if (dateRaw.length === 6) { expMonth = parseInt(dateRaw.slice(0, 2)); expYear = parseInt(dateRaw.slice(2)); }
+    if (dateRaw.length === 4) { expMonth = parseInt(dateRaw.slice(0, 2), 10); expYear = 2000 + parseInt(dateRaw.slice(2), 10); }
+    else if (dateRaw.length === 6) { expMonth = parseInt(dateRaw.slice(0, 2), 10); expYear = parseInt(dateRaw.slice(2), 10); }
     else return res.status(400).json({ message: "Could not parse card expiry date" });
+
+    if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12 || !Number.isInteger(expYear)) {
+      return res.status(400).json({ message: "Invalid card expiry date" });
+    }
 
     const stripeKey = process.env.STRIPE_SECRET_KEY;
     if (!stripeKey) return res.status(500).json({ message: "Live check not configured. Contact admin." });
 
-    await db.update(users).set({ balance: sql`balance - ${fee}` }).where(eq(users.id, userId));
+    const debitedUser = await storage.debitUserBalanceIfSufficient(userId, fee);
+    if (!debitedUser) {
+      return res.status(400).json({ message: "Insufficient balance. Live check costs $0.50" });
+    }
     await db.insert(transactions).values({
       userId, amount: -fee, type: "purchase",
       description: `Live check fee — ${order.orderId}`, paymentMethod: "Wallet",
@@ -3850,12 +4481,12 @@ export async function registerRoutes(
       const pm = await stripe.paymentMethods.create({ type: "card", card: { number: num, exp_month: expMonth, exp_year: expYear, cvc: cvv } } as any);
       const pi = await stripe.paymentIntents.create({
         amount: 50, currency: "usd", payment_method: pm.id,
-        confirm: true, capture_method: "manual", return_url: "https://nychq.cc",
+        confirm: true, capture_method: "manual", return_url: resolvePublicBaseUrl(req),
       } as any);
       if ((pi as any).status === "requires_capture") await stripe.paymentIntents.cancel(pi.id);
       return res.json({ live: true, message: "Card is Live! ✅" });
     } catch (err: any) {
-      await db.update(users).set({ balance: sql`balance + ${fee}` }).where(eq(users.id, userId));
+      await storage.updateUserBalance(userId, fee);
       await db.insert(transactions).values({
         userId, amount: fee, type: "refund",
         description: `Live check refund — ${order.orderId}`, paymentMethod: "Wallet",
@@ -3886,35 +4517,17 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/games/tokens", async (req, res) => {
-    if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
-    try {
-      await ensureGameTables();
-      const userId = Number((req.user as any).id);
-      const rawTokens = Number(req.body?.tokens);
-      if (!Number.isFinite(rawTokens) || rawTokens < 0) {
-        return res.status(400).json({ message: "Valid non-negative token balance required." });
-      }
-      const nextTokens = Math.min(10_000_000, Math.floor(rawTokens));
-      await pool.query(
-        `INSERT INTO user_game_tokens (user_id, tokens, seeded_from_purchases, updated_at)
-         VALUES ($1, $2, true, NOW())
-         ON CONFLICT (user_id) DO UPDATE SET tokens = EXCLUDED.tokens, seeded_from_purchases = true, updated_at = NOW()`,
-        [userId, nextTokens],
-      );
-      res.json({ tokens: nextTokens });
-    } catch (err) {
-      console.error("[games] update tokens failed:", err);
-      res.status(500).json({ message: "Unable to update tokens." });
-    }
+  app.post("/api/games/tokens", (_req, res) => {
+    return res.status(403).json({
+      message: "Game reward points can only be earned from verified purchases or token packs.",
+    });
   });
 
-  app.post("/api/games/buy-tokens", async (req, res) => {
+  app.post("/api/games/buy-tokens", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     const userId = Number((req.user as any).id);
     const packageId = typeof req.body?.packageId === "string" ? req.body.packageId : "";
     const customDollars = Number(req.body?.amountDollars);
-    const clientCurrentTokens = Math.max(0, Math.min(10_000_000, Math.floor(Number(req.body?.currentTokens) || 0)));
 
     const calculated = calculateTokenPurchase({ packageId, amountDollars: customDollars });
     if (!calculated) {
@@ -3955,7 +4568,7 @@ export async function registerRoutes(
         [userId, -costCents, `Purchased ${purchaseLabel}`],
       );
 
-      const updatedTokens = await awardGameTokens(userId, tokensToBuy, clientCurrentTokens, client);
+      const updatedTokens = await awardGameTokens(userId, tokensToBuy, 0, client);
 
       await client.query("COMMIT");
       res.status(201).json({
@@ -3974,7 +4587,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/games/redeem-ticket", async (req, res) => {
+  app.post("/api/games/redeem-ticket", walletLimiter, async (req, res) => {
     if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
     const userId = Number((req.user as any).id);
     const tierNum = Number(req.body?.tier);

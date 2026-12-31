@@ -1,13 +1,14 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl } from "@shared/routes";
 import { useToast } from "@/hooks/use-toast";
+import { apiFetch } from "@/lib/queryClient";
 import type { InsertProduct, InsertVariant } from "@shared/schema";
 
 export function useProducts() {
   return useQuery({
     queryKey: [api.products.list.path],
     queryFn: async () => {
-      const res = await fetch(api.products.list.path);
+      const res = await apiFetch(api.products.list.path);
       if (!res.ok) throw new Error("Failed to fetch products");
       return api.products.list.responses[200].parse(await res.json());
     },
@@ -19,7 +20,7 @@ export function useProduct(id: number) {
     queryKey: [api.products.get.path, id],
     queryFn: async () => {
       const url = buildUrl(api.products.get.path, { id });
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error("Failed to fetch product");
       return api.products.get.responses[200].parse(await res.json());
@@ -34,7 +35,7 @@ export function useAdminProducts() {
 
   const createProduct = useMutation({
     mutationFn: async (data: InsertProduct) => {
-      const res = await fetch(api.products.create.path, {
+      const res = await apiFetch(api.products.create.path, {
         method: api.products.create.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -51,7 +52,7 @@ export function useAdminProducts() {
 
   const createVariant = useMutation({
     mutationFn: async (data: InsertVariant) => {
-      const res = await fetch(api.variants.create.path, {
+      const res = await apiFetch(api.variants.create.path, {
         method: api.variants.create.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -76,7 +77,7 @@ export function useAdminStock() {
 
   return useMutation({
     mutationFn: async (data: { variantId: number; rawContent: string }) => {
-      const res = await fetch(api.stock.add.path, {
+      const res = await apiFetch(api.stock.add.path, {
         method: api.stock.add.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),

@@ -2,18 +2,21 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDate } from "@/lib/date-utils";
 import { Briefcase, Package, ShoppingBag, Plus, Trash2, ChevronRight, Loader2, ShieldX, CreditCard, Users, DollarSign, Layers } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-const TABS = [
+const WORKER_TABS = [
   { id: "products", label: "Products & Stock", Icon: Package },
   { id: "cards", label: "Cards", Icon: CreditCard },
   { id: "bases", label: "Bases", Icon: Layers },
   { id: "orders", label: "Orders", Icon: ShoppingBag },
+];
+
+const ADMIN_EXTRA_TABS = [
   { id: "users", label: "Add Balance", Icon: Users },
 ];
 
@@ -38,7 +41,7 @@ function StockPanel({ variantId, variantName }: { variantId: number; variantName
   const { data: stockItems = [], isLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/stock", variantId],
     queryFn: async () => {
-      const res = await fetch(`/api/admin/stock/${variantId}`, { credentials: "include" });
+      const res = await apiFetch(`/api/admin/stock/${variantId}`);
       if (!res.ok) throw new Error("Failed");
       return res.json();
     },
@@ -112,7 +115,7 @@ function ProductsTab() {
 
   const { data: products = [], isLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/products"],
-    queryFn: async () => { const res = await fetch("/api/admin/products", { credentials: "include" }); if (!res.ok) throw new Error("Failed"); return res.json(); },
+    queryFn: async () => { const res = await apiFetch("/api/admin/products"); if (!res.ok) throw new Error("Failed"); return res.json(); },
   });
 
   const createProductMutation = useMutation({
@@ -500,7 +503,7 @@ function OrdersTab() {
   const { data: orders = [], isLoading, isError } = useQuery<any[]>({
     queryKey: ["/api/worker/orders"],
     queryFn: async () => {
-      const res = await fetch("/api/worker/orders", { credentials: "include" });
+      const res = await apiFetch("/api/worker/orders");
       if (!res.ok) throw new Error("Failed to load worker orders");
       return res.json();
     },
@@ -549,7 +552,7 @@ function UsersBalanceTab() {
 
   const { data: users = [], isLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users"],
-    queryFn: async () => { const res = await fetch("/api/admin/users", { credentials: "include" }); if (!res.ok) throw new Error("Failed"); return res.json(); },
+    queryFn: async () => { const res = await apiFetch("/api/admin/users"); if (!res.ok) throw new Error("Failed"); return res.json(); },
   });
 
   const addBalanceMutation = useMutation({
@@ -649,6 +652,9 @@ export default function WorkerDashboardPage() {
     </div>
   );
 
+  const isAdmin = user?.role === "admin";
+  const visibleTabs = isAdmin ? [...WORKER_TABS, ...ADMIN_EXTRA_TABS] : WORKER_TABS;
+
   return (
     <div className="max-w-2xl mx-auto px-4 py-4 space-y-4">
       <div className="flex items-center gap-3">
@@ -662,8 +668,8 @@ export default function WorkerDashboardPage() {
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-5 gap-1 bg-[#0d0d0d] rounded-lg p-1">
-        {TABS.map(({ id, label, Icon }) => (
+      <div className={`grid ${isAdmin ? "grid-cols-5" : "grid-cols-4"} gap-1 bg-[#0d0d0d] rounded-lg p-1`}>
+        {visibleTabs.map(({ id, label, Icon }) => (
           <button
             key={id}
             onClick={() => setActiveTab(id)}
@@ -680,7 +686,7 @@ export default function WorkerDashboardPage() {
       {activeTab === "cards" && <CardsTab />}
       {activeTab === "bases" && <BasesTab />}
       {activeTab === "orders" && <OrdersTab />}
-      {activeTab === "users" && <UsersBalanceTab />}
+      {isAdmin && activeTab === "users" && <UsersBalanceTab />}
     </div>
   );
 }

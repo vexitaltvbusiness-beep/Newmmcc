@@ -265,7 +265,7 @@ describe("useAuth hook", () => {
       });
     });
 
-    it("emits console diagnostic log confirming user state is updated immediately after sign-in API success", async () => {
+    it("synchronizes user state and in-memory auth token immediately after sign-in API success without logging sensitive user PII", async () => {
       const consoleInfoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
       const fetchMock = vi
         .fn()
@@ -302,19 +302,7 @@ describe("useAuth hook", () => {
         });
       });
 
-      // Verify diagnostic console log was emitted with immediate cache synchronization
-      expect(consoleInfoSpy).toHaveBeenCalledWith(
-        "[useAuth:login] Diagnostic check",
-        expect.objectContaining({
-          apiSuccess: true,
-          userId: 42,
-          email: "operator@nexuscc.com",
-          role: "user",
-          hasAuthToken: true,
-          cacheUpdatedImmediately: true,
-          targetRoute: "/",
-        })
-      );
+      expect(consoleInfoSpy).not.toHaveBeenCalled();
 
       // Verify both query cache and hook state immediately hold the authenticated user
       expect(queryClient.getQueryData([api.auth.me.path])).toMatchObject({
@@ -325,6 +313,7 @@ describe("useAuth hook", () => {
         id: 42,
         username: "nexus_operator",
       });
+      expect(window.localStorage.getItem("nexus_auth_token")).toBeNull();
     });
   });
 

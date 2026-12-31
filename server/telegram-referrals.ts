@@ -82,9 +82,13 @@ export async function ensureTelegramReferralSchema() {
           id BIGSERIAL PRIMARY KEY,
           referral_id BIGINT NOT NULL UNIQUE REFERENCES telegram_daily_reward_referrals(id) ON DELETE CASCADE,
           referrer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          amount_cents INTEGER NOT NULL CHECK (amount_cents = 100),
+          amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE telegram_daily_referral_start_payouts
+          DROP CONSTRAINT IF EXISTS telegram_daily_referral_start_payouts_amount_cents_check;
+        ALTER TABLE telegram_daily_referral_start_payouts
+          ADD CONSTRAINT telegram_daily_referral_start_payouts_amount_cents_check CHECK (amount_cents >= 0);
       `);
     })().catch((err) => {
       referralSchemaPromise = null;

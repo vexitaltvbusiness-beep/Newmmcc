@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { safeZustandStorage } from '@/lib/safeStorage';
 
 export interface CartItem {
   variantId: number;
@@ -60,7 +61,7 @@ export const useCart = create<CartStore>()(
     }),
     {
       name: 'cashplug-cart',
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => safeZustandStorage),
     }
   )
 );

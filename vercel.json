@@ -17,11 +17,11 @@
   ],
   "rewrites": [
     {
-      "source": "/api/:path*",
+      "source": "/api/((?!health$|telegram$|telegram-daily-rewards-sweep$|admin(?:/.*)?$).*)",
       "destination": "/api/[...path]"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api(?:/.*)?$).*)",
       "destination": "/index.html"
     }
   ]

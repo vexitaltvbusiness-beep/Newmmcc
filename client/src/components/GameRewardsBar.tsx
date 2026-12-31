@@ -13,7 +13,7 @@ import {
   Coins,
   CreditCard,
 } from "lucide-react";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -41,8 +41,8 @@ export const REWARD_TIERS = [
     pointsCost: 6000,
     cardsCount: 1,
     rewardLabel: "1 Card",
-    accent: "from-amber-700/40 to-amber-900/30 border-amber-500/40 text-amber-300",
-    btnClass: "bg-amber-500 hover:bg-amber-400 text-slate-950",
+    accent: "gui-panel-cream",
+    btnClass: "gui-btn gui-btn-blue",
   },
   {
     tier: 2,
@@ -50,8 +50,8 @@ export const REWARD_TIERS = [
     pointsCost: 12000,
     cardsCount: 3,
     rewardLabel: "3 Cards",
-    accent: "from-slate-600/40 to-slate-800/40 border-slate-300/40 text-slate-200",
-    btnClass: "bg-slate-200 hover:bg-white text-slate-950",
+    accent: "gui-panel",
+    btnClass: "gui-btn gui-btn-orange",
   },
   {
     tier: 3,
@@ -59,9 +59,8 @@ export const REWARD_TIERS = [
     pointsCost: 28000,
     cardsCount: 5,
     rewardLabel: "5 Cards",
-    accent: "from-yellow-500/30 to-amber-600/20 border-yellow-400/50 text-yellow-300",
-    btnClass:
-      "bg-gradient-to-r from-yellow-500 to-amber-400 hover:from-yellow-400 hover:to-amber-300 text-slate-950",
+    accent: "gui-panel-gold",
+    btnClass: "gui-btn gui-btn-orange",
   },
 ] as const;
 
@@ -103,7 +102,7 @@ export const TOKEN_PACKAGES = [
   },
 ] as const;
 
-const STORAGE_KEY = "ar_shared_game_tokens_v2";
+const CASINO_CHIPS_STORAGE_KEY = "foxycards_casino_chips_v1";
 const TOKENS_UPDATED_EVENT = "ar-game-tokens-updated";
 
 /**
@@ -148,10 +147,6 @@ export function calculateTokenPurchasePoints(input: {
   return { tokensToAdd: 0, costCents: 0, label: "" };
 }
 
-/**
- * Immediately calculates and adds earned points to the user's total points balance
- * across localStorage, React Query cache, and all mounted useGameTokens hooks.
- */
 export function applyEarnedPointsToBalance(input: {
   tokens?: number;
   earnedTokens?: number;
@@ -160,16 +155,7 @@ export function applyEarnedPointsToBalance(input: {
   newWalletBalance?: number;
 }): { totalTokens: number; addedTokens: number } {
   const cachedState = queryClient.getQueryData<GameStateResponse>(["/api/games/state"]);
-  let currentTokens = typeof cachedState?.tokens === "number" ? cachedState.tokens : 0;
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved !== null) {
-      const parsed = parseInt(saved, 10);
-      if (Number.isFinite(parsed) && parsed > currentTokens) {
-        currentTokens = parsed;
-      }
-    }
-  } catch {}
+  const currentTokens = typeof cachedState?.tokens === "number" ? cachedState.tokens : 0;
 
   const rawAdded =
     typeof input.earnedTokens === "number"
@@ -182,12 +168,8 @@ export function applyEarnedPointsToBalance(input: {
 
   const totalTokens =
     typeof input.tokens === "number" && Number.isFinite(input.tokens)
-      ? Math.max(Math.floor(input.tokens), calculatedTotal)
+      ? Math.max(0, Math.floor(input.tokens))
       : calculatedTotal;
-
-  try {
-    localStorage.setItem(STORAGE_KEY, String(totalTokens));
-  } catch {}
 
   queryClient.setQueryData<GameStateResponse>(["/api/games/state"], (old) => ({
     tokens: totalTokens,
@@ -221,23 +203,11 @@ export function useGameTokens(defaultTokens = 0) {
     staleTime: 10000,
   });
 
-  const [tokens, setLocalTokens] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved !== null) {
-        const parsed = parseInt(saved, 10);
-        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-      }
-    } catch {}
-    return defaultTokens;
-  });
+  const [tokens, setLocalTokens] = useState<number>(defaultTokens);
 
   useEffect(() => {
     if (data && typeof data.tokens === "number") {
-      setLocalTokens(data.tokens);
-      try {
-        localStorage.setItem(STORAGE_KEY, String(data.tokens));
-      } catch {}
+      setLocalTokens(Math.max(0, Math.floor(data.tokens)));
     }
   }, [data?.tokens]);
 
@@ -245,43 +215,27 @@ export function useGameTokens(defaultTokens = 0) {
     const onTokensUpdated = (event: Event) => {
       const detail = (event as CustomEvent<{ tokens?: number }>).detail;
       if (detail && typeof detail.tokens === "number" && Number.isFinite(detail.tokens)) {
-        setLocalTokens(detail.tokens);
+        setLocalTokens(Math.max(0, Math.floor(detail.tokens)));
       }
     };
     window.addEventListener(TOKENS_UPDATED_EVENT, onTokensUpdated);
     return () => window.removeEventListener(TOKENS_UPDATED_EVENT, onTokensUpdated);
   }, []);
 
-  const syncToServer = useCallback((nextVal: number) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, String(nextVal));
-    } catch {}
-    queryClient.setQueryData<GameStateResponse>(["/api/games/state"], (old) => ({
-      tokens: nextVal,
-      purchasedCardsCount: old?.purchasedCardsCount ?? 0,
-      tickets: old?.tickets ?? [],
-    }));
-    fetch("/api/games/tokens", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ tokens: nextVal }),
-    }).catch(() => {});
+  const setTokens = useCallback((updater: number | ((prev: number) => number)) => {
+    setLocalTokens((prev) => {
+      const nextVal = Math.max(
+        0,
+        Math.floor(typeof updater === "function" ? updater(prev) : updater),
+      );
+      queryClient.setQueryData<GameStateResponse>(["/api/games/state"], (old) => ({
+        tokens: nextVal,
+        purchasedCardsCount: old?.purchasedCardsCount ?? 0,
+        tickets: old?.tickets ?? [],
+      }));
+      return nextVal;
+    });
   }, []);
-
-  const setTokens = useCallback(
-    (updater: number | ((prev: number) => number)) => {
-      setLocalTokens((prev) => {
-        const nextVal = Math.max(
-          0,
-          Math.floor(typeof updater === "function" ? updater(prev) : updater),
-        );
-        syncToServer(nextVal);
-        return nextVal;
-      });
-    },
-    [syncToServer],
-  );
 
   return {
     tokens,
@@ -290,6 +244,34 @@ export function useGameTokens(defaultTokens = 0) {
     tickets: data?.tickets ?? [],
     isLoading,
   };
+}
+
+export function useCasinoChips(defaultChips = 1000) {
+  const [chips, setChipsState] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(CASINO_CHIPS_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = parseInt(saved, 10);
+        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+      }
+    } catch {}
+    return defaultChips;
+  });
+
+  const setChips = useCallback((updater: number | ((prev: number) => number)) => {
+    setChipsState((prev) => {
+      const nextVal = Math.max(
+        0,
+        Math.floor(typeof updater === "function" ? updater(prev) : updater),
+      );
+      try {
+        localStorage.setItem(CASINO_CHIPS_STORAGE_KEY, String(nextVal));
+      } catch {}
+      return nextVal;
+    });
+  }, []);
+
+  return { chips, setChips };
 }
 
 interface GameRewardsBarProps {
@@ -327,10 +309,7 @@ export function GameRewardsBar({
   const buyTokensMutation = useMutation({
     mutationFn: async (payload: { packageId?: string; amountDollars?: number }) => {
       const expected = calculateTokenPurchasePoints(payload);
-      const res = await apiRequest("POST", "/api/games/buy-tokens", {
-        ...payload,
-        currentTokens: tokens,
-      });
+      const res = await apiRequest("POST", "/api/games/buy-tokens", payload);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(body.message || "Unable to purchase tokens.");
@@ -377,9 +356,6 @@ export function GameRewardsBar({
       return payload as { tokens: number; ticket: GameRewardTicket; orderId: string };
     },
     onSuccess: (result) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, String(result.tokens));
-      } catch {}
       if (onTokensUpdate) onTokensUpdate(result.tokens);
       queryClient.setQueryData<GameStateResponse>(["/api/games/state"], (old) => ({
         tokens: result.tokens,
@@ -432,15 +408,13 @@ export function GameRewardsBar({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto flex flex-col items-center gap-3 z-20">
+    <div className="w-full max-w-5xl mx-auto flex flex-col items-center gap-3 z-20">
       {/* Top Game & Rewards Navigation Bar */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/90 border border-yellow-600/30 rounded-full p-1.5 shadow-lg">
+      <div className="gui-panel w-full flex flex-wrap items-center justify-center gap-2 p-2.5">
         <Link
           href="/games/hi-or-low"
-          className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-            activeGame === "hi-or-low"
-              ? "bg-yellow-500 text-slate-950 shadow-xs"
-              : "text-slate-300 hover:text-white"
+          className={`gui-btn h-9 px-3.5 text-xs ${
+            activeGame === "hi-or-low" ? "gui-btn-orange" : "gui-btn-white"
           }`}
           data-testid="link-game-hilow"
         >
@@ -448,10 +422,8 @@ export function GameRewardsBar({
         </Link>
         <Link
           href="/games/blackjack"
-          className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-            activeGame === "blackjack"
-              ? "bg-yellow-500 text-slate-950 shadow-xs"
-              : "text-slate-300 hover:text-white"
+          className={`gui-btn h-9 px-3.5 text-xs ${
+            activeGame === "blackjack" ? "gui-btn-orange" : "gui-btn-white"
           }`}
           data-testid="link-game-blackjack"
         >
@@ -459,10 +431,8 @@ export function GameRewardsBar({
         </Link>
         <Link
           href="/games/texas-holdem"
-          className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-            activeGame === "texas-holdem"
-              ? "bg-yellow-500 text-slate-950 shadow-xs"
-              : "text-slate-300 hover:text-white"
+          className={`gui-btn h-9 px-3.5 text-xs ${
+            activeGame === "texas-holdem" ? "gui-btn-orange" : "gui-btn-white"
           }`}
           data-testid="link-game-holdem"
         >
@@ -470,10 +440,8 @@ export function GameRewardsBar({
         </Link>
         <Link
           href="/games/rewards"
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-            activeGame === "rewards"
-              ? "bg-yellow-500 text-slate-950 shadow-xs"
-              : "text-slate-300 hover:text-white"
+          className={`gui-btn h-9 px-3.5 text-xs ${
+            activeGame === "rewards" ? "gui-btn-orange" : "gui-btn-white"
           }`}
           data-testid="link-game-rewards-page"
         >
@@ -486,7 +454,7 @@ export function GameRewardsBar({
             setExpanded(true);
             setShowBuyTokens((prev) => !prev);
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
+          className="gui-btn gui-btn-yellow h-9 px-3.5 text-xs"
           data-testid="btn-open-buy-tokens"
         >
           <Coins className="h-3.5 w-3.5" />
@@ -495,10 +463,8 @@ export function GameRewardsBar({
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-            expanded
-              ? "bg-emerald-500 text-slate-950 shadow-xs"
-              : "bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 hover:bg-yellow-500/25"
+          className={`gui-btn h-9 px-3.5 text-xs ${
+            expanded ? "gui-btn-blue" : "gui-btn-yellow"
           }`}
           data-testid="btn-toggle-reward-tickets"
         >
@@ -511,31 +477,31 @@ export function GameRewardsBar({
       {/* 3-Tier Ticket Rewards Cash-In Drawer */}
       {expanded && (
         <div
-          className="w-full rounded-2xl border border-yellow-500/35 bg-slate-950/95 backdrop-blur-md p-4 sm:p-6 shadow-[0_0_40px_rgba(0,0,0,0.75)] space-y-5"
+          className="gui-panel w-full overflow-hidden"
           data-testid="panel-game-reward-tiers"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-[2.5px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] px-4 py-4 sm:px-6">
             <div>
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-yellow-400">
+              <div className="inline-flex items-center gap-1.5 font-display text-xs font-bold uppercase tracking-wider text-[#5c3d00]">
                 <Sparkles className="h-3.5 w-3.5" />
                 Game Token &amp; Reward Points Center
               </div>
-              <h2 className="text-lg sm:text-xl font-bold text-white mt-0.5">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-[#232931] mt-0.5">
                 Collect Points via Card Purchases or Buy Tokens
               </h2>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Earn <span className="text-yellow-400 font-bold">+1,000 points</span> per card purchased in the{" "}
-                <Link href="/cards" className="text-sky-400 underline hover:text-sky-300">
+              <p className="text-xs font-semibold text-[#232931]/80 mt-0.5">
+                Earn <span className="font-extrabold text-[#232931]">+1,000 points</span> per card purchased in the{" "}
+                <Link href="/cards" className="font-extrabold text-[#177db8] underline hover:text-[#232931]">
                   Cards Section
                 </Link>{" "}
-                or <span className="text-yellow-400 font-bold">Buy Tokens</span> directly below to play games and unlock reward tiers.
+                or <span className="font-extrabold text-[#232931]">Buy Tokens</span> directly below to play games and unlock reward tiers.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowBuyTokens((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs px-3.5 py-2.5 transition-colors shadow-sm"
+                className="gui-btn gui-btn-orange h-10 px-3.5 text-xs"
                 data-testid="btn-toggle-buy-tokens-panel"
               >
                 <Coins className="h-4 w-4" />
@@ -543,18 +509,18 @@ export function GameRewardsBar({
               </button>
               <Link
                 href="/cards"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-3.5 py-2.5 transition-colors shadow-sm"
+                className="gui-btn gui-btn-blue h-10 px-3.5 text-xs"
                 data-testid="link-buy-cards-for-points"
               >
                 <CreditCard className="h-4 w-4" />
                 <span>Buy Cards (+1,000 pts)</span>
               </Link>
-              <div className="bg-black/60 border border-yellow-500/30 rounded-xl px-4 py-2 text-right">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="rounded-xl border-[2.5px] border-[#232931] bg-white px-3.5 py-1.5 text-right shadow-[0_2px_0_#232931]">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5c6672]">
                   Your Game Points
                 </span>
                 <span
-                  className="text-lg font-extrabold text-yellow-400 tabular-nums"
+                  className="font-display text-lg font-bold text-[#232931] tabular-nums"
                   data-testid="text-rewards-token-balance"
                 >
                   💰 {tokens.toLocaleString()} pts
@@ -563,251 +529,253 @@ export function GameRewardsBar({
             </div>
           </div>
 
-          {/* Expandable Buy Tokens Section */}
-          {showBuyTokens && (
-            <div
-              className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-4 space-y-3.5"
-              data-testid="panel-buy-tokens"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-amber-300 flex items-center gap-1.5">
-                    <Coins className="h-4 w-4" />
-                    Buy Game Tokens / Reward Points
-                  </h3>
-                  <p className="text-xs text-slate-300">
-                    Purchase tokens instantly using your account balance (Wallet:{" "}
-                    <span className="text-white font-bold">${walletDollars}</span>) or{" "}
-                    <Link href="/deposit" className="text-yellow-400 underline">
-                      Deposit Funds
-                    </Link>
-                    .
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                {TOKEN_PACKAGES.map((pkg) => (
-                  <button
-                    key={pkg.id}
-                    type="button"
-                    disabled={buyTokensMutation.isPending}
-                    onClick={() => buyTokensMutation.mutate({ packageId: pkg.id })}
-                    className="rounded-xl border border-yellow-500/30 bg-slate-900/90 hover:bg-slate-800 hover:border-yellow-400 p-3 text-left flex flex-col justify-between gap-2 transition-all group disabled:opacity-50"
-                    data-testid={`btn-buy-package-${pkg.id}`}
-                  >
-                    <div>
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300 mb-1">
-                        {pkg.badge}
-                      </span>
-                      <div className="text-base font-extrabold text-white group-hover:text-yellow-300">
-                        🪙 +{pkg.tokens.toLocaleString()}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        New Total: {(tokens + pkg.tokens).toLocaleString()} pts
-                      </div>
-                    </div>
-                    <div className="w-full py-1.5 rounded-lg bg-yellow-500 group-hover:bg-yellow-400 text-slate-950 font-extrabold text-xs text-center">
-                      Buy {pkg.priceLabel}
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-                <div className="space-y-0.5">
-                  <span className="block text-xs text-slate-300 font-semibold">
-                    Custom Amount ($1.00 = 200 Tokens):
-                  </span>
-                  {customCalc.tokensToAdd > 0 && (
-                    <span
-                      className="block text-[11px] text-emerald-400 font-bold"
-                      data-testid="text-custom-tokens-preview"
-                    >
-                      +{customCalc.tokensToAdd.toLocaleString()} pts · New Balance:{" "}
-                      {(tokens + customCalc.tokensToAdd).toLocaleString()} pts
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-yellow-400 font-bold text-xs">
-                      $
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={customDollars}
-                      onChange={(e) => setCustomDollars(e.target.value)}
-                      className="w-24 bg-black/60 border border-yellow-500/40 rounded-lg py-1.5 pl-6 pr-2 text-xs font-bold text-white"
-                      data-testid="input-custom-token-dollars"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={buyTokensMutation.isPending}
-                    onClick={handleCustomBuy}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs disabled:opacity-50"
-                    data-testid="btn-buy-custom-tokens"
-                  >
-                    Buy{" "}
-                    {customCalc.tokensToAdd > 0
-                      ? `+${customCalc.tokensToAdd.toLocaleString()} Tokens`
-                      : "Tokens"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 3 Ticket Tiers Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {REWARD_TIERS.map((t) => {
-              const eligible = tokens >= t.pointsCost;
-              const progressPct = Math.min(100, Math.floor((tokens / t.pointsCost) * 100));
-              const needed = Math.max(0, t.pointsCost - tokens);
-
-              return (
-                <div
-                  key={t.tier}
-                  className={`rounded-xl border bg-gradient-to-b p-4 flex flex-col justify-between gap-3 ${t.accent}`}
-                  data-testid={`card-reward-tier-${t.tier}`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider">
-                        <Ticket className="h-3.5 w-3.5" />
-                        {t.name}
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                          eligible
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                            : "bg-black/40 text-slate-300 border border-white/10"
-                        }`}
-                      >
-                        {eligible ? "Eligible" : `${progressPct}%`}
-                      </span>
-                    </div>
-
-                    <div className="flex items-baseline justify-between pt-1">
-                      <span className="text-2xl font-extrabold text-white">
-                        🎁 {t.rewardLabel}
-                      </span>
-                      <span className="text-sm font-bold text-yellow-400 tabular-nums">
-                        {t.pointsCost.toLocaleString()} pts
-                      </span>
-                    </div>
-
-                    {/* Progress Bar */}
-                    <div className="w-full h-2 rounded-full bg-black/50 overflow-hidden border border-white/10">
-                      <div
-                        className="h-full bg-gradient-to-r from-yellow-500 to-emerald-400 transition-all duration-300"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-
-                    <p className="text-[11px] text-slate-300">
-                      {eligible
-                        ? `Ready to cash in ${t.pointsCost.toLocaleString()} points for ${t.rewardLabel}!`
-                        : `Need ${needed.toLocaleString()} more points to unlock.`}
+          <div className="p-4 sm:p-6 space-y-5">
+            {/* Expandable Buy Tokens Section */}
+            {showBuyTokens && (
+              <div
+                className="gui-panel-cream p-4 space-y-3.5"
+                data-testid="panel-buy-tokens"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#232931] flex items-center gap-1.5">
+                      <Coins className="h-4 w-4 text-[#f05d30]" />
+                      Buy Game Tokens / Reward Points
+                    </h3>
+                    <p className="text-xs font-medium text-[#5c6672]">
+                      Purchase tokens instantly using your account balance (Wallet:{" "}
+                      <span className="text-[#232931] font-extrabold">${walletDollars}</span>) or{" "}
+                      <Link href="/deposit" className="text-[#177db8] font-bold underline">
+                        Deposit Funds
+                      </Link>
+                      .
                     </p>
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={!eligible || redeemMutation.isPending}
-                    aria-disabled={!eligible || redeemMutation.isPending}
-                    onClick={() => {
-                      if (tokens >= t.pointsCost && !redeemMutation.isPending) {
-                        redeemMutation.mutate(t.tier);
-                      }
-                    }}
-                    className={`w-full py-2.5 px-4 rounded-lg font-extrabold text-xs uppercase tracking-wider transition-all shadow-md ${
-                      eligible
-                        ? `${t.btnClass} cursor-pointer hover:scale-[1.02] active:scale-[0.98] ${!redeemMutation.isPending ? "animate-pulse ring-2 ring-yellow-400/50" : ""}`
-                        : "bg-slate-800 text-slate-500 border border-slate-700 opacity-50 cursor-not-allowed"
-                    }`}
-                    data-testid={`btn-claim-reward-tier-${t.tier}`}
-                  >
-                    {redeemMutation.isPending ? "Claiming..." : "Claim Reward"}
-                  </button>
                 </div>
-              );
-            })}
-          </div>
 
-          {/* Claimed Tickets History */}
-          {tickets.length > 0 && (
-            <div className="border-t border-white/10 pt-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                  <Gift className="h-3.5 w-3.5 text-yellow-400" />
-                  Your Cashed-In Reward Tickets ({tickets.length})
-                </h3>
-                <Link
-                  href="/orders"
-                  className="text-xs font-semibold text-yellow-400 hover:text-yellow-300"
-                >
-                  View in All Orders →
-                </Link>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                {tickets.map((tk) => {
-                  const isCopied = copiedId === tk.ticketCode;
-                  return (
-                    <div
-                      key={tk.id}
-                      className="rounded-xl border border-white/10 bg-black/50 p-3 space-y-2 text-left"
-                      data-testid={`claimed-ticket-${tk.id}`}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  {TOKEN_PACKAGES.map((pkg) => (
+                    <button
+                      key={pkg.id}
+                      type="button"
+                      disabled={buyTokensMutation.isPending}
+                      onClick={() => buyTokensMutation.mutate({ packageId: pkg.id })}
+                      className="gui-panel p-3 text-left flex flex-col justify-between gap-2 transition-transform hover:-translate-y-0.5 group disabled:opacity-50"
+                      data-testid={`btn-buy-package-${pkg.id}`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-yellow-400">
-                          {tk.ticketCode}
+                      <div>
+                        <span className="gui-counter-blue px-2 py-0.5 text-[10px] uppercase tracking-wider mb-1.5">
+                          {pkg.badge}
                         </span>
-                        <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                          Tier {tk.tier} · {tk.cardsCount}{" "}
-                          {tk.cardsCount === 1 ? "Card" : "Cards"}
-                        </span>
+                        <div className="font-display text-base font-bold text-[#232931]">
+                          🪙 +{pkg.tokens.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] font-medium text-[#5c6672]">
+                          New Total: {(tokens + pkg.tokens).toLocaleString()} pts
+                        </div>
                       </div>
-                      <pre className="text-[11px] font-mono text-white/90 bg-slate-900/90 border border-white/5 rounded-lg p-2 overflow-x-auto whitespace-pre-wrap break-all">
-                        {tk.deliveryContent}
-                      </pre>
-                      <div className="flex items-center justify-between pt-1">
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(tk.ticketCode, tk.deliveryContent)}
-                          className="inline-flex items-center gap-1 text-xs font-bold text-yellow-400 hover:text-yellow-300"
-                          data-testid={`btn-copy-ticket-${tk.id}`}
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
-                              <span className="text-emerald-400">Copied!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Copy Cards</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLocation(`/order/${tk.orderId}`)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-300 hover:text-white"
-                        >
-                          <span>Order #{tk.orderId}</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </button>
+                      <div className="gui-btn gui-btn-yellow w-full py-1.5 text-xs">
+                        Buy {pkg.priceLabel}
                       </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t-2 border-dashed border-[#cbd5e1]">
+                  <div className="space-y-0.5">
+                    <span className="block text-xs text-[#232931] font-bold">
+                      Custom Amount ($1.00 = 200 Tokens):
+                    </span>
+                    {customCalc.tokensToAdd > 0 && (
+                      <span
+                        className="block text-[11px] text-[#177db8] font-extrabold"
+                        data-testid="text-custom-tokens-preview"
+                      >
+                        +{customCalc.tokensToAdd.toLocaleString()} pts · New Balance:{" "}
+                        {(tokens + customCalc.tokensToAdd).toLocaleString()} pts
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#f05d30] font-extrabold text-xs">
+                        $
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={customDollars}
+                        onChange={(e) => setCustomDollars(e.target.value)}
+                        className="gui-input h-9 w-24 pl-6 pr-2 text-xs font-bold"
+                        data-testid="input-custom-token-dollars"
+                      />
                     </div>
-                  );
-                })}
+                    <button
+                      type="button"
+                      disabled={buyTokensMutation.isPending}
+                      onClick={handleCustomBuy}
+                      className="gui-btn gui-btn-orange h-9 px-3.5 text-xs disabled:opacity-50"
+                      data-testid="btn-buy-custom-tokens"
+                    >
+                      Buy{" "}
+                      {customCalc.tokensToAdd > 0
+                        ? `+${customCalc.tokensToAdd.toLocaleString()} Tokens`
+                        : "Tokens"}
+                    </button>
+                  </div>
+                </div>
               </div>
+            )}
+
+            {/* 3 Ticket Tiers Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {REWARD_TIERS.map((t) => {
+                const eligible = tokens >= t.pointsCost;
+                const progressPct = Math.min(100, Math.floor((tokens / t.pointsCost) * 100));
+                const needed = Math.max(0, t.pointsCost - tokens);
+
+                return (
+                  <div
+                    key={t.tier}
+                    className={`${t.accent} p-4 flex flex-col justify-between gap-3`}
+                    data-testid={`card-reward-tier-${t.tier}`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-display text-xs font-bold uppercase tracking-wider text-[#232931]">
+                          <Ticket className="h-3.5 w-3.5" />
+                          {t.name}
+                        </span>
+                        <span
+                          className={`border-2 border-[#232931] text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase ${
+                            eligible
+                              ? "bg-[#22c55e] text-white"
+                              : "bg-white text-[#232931]"
+                          }`}
+                        >
+                          {eligible ? "Eligible" : `${progressPct}%`}
+                        </span>
+                      </div>
+
+                      <div className="flex items-baseline justify-between pt-1">
+                        <span className="font-display text-2xl font-bold text-[#232931]">
+                          🎁 {t.rewardLabel}
+                        </span>
+                        <span className="font-display text-sm font-bold text-[#c93f18] tabular-nums">
+                          {t.pointsCost.toLocaleString()} pts
+                        </span>
+                      </div>
+
+                      {/* Progress Bar */}
+                      <div className="gui-progress-track">
+                        <div
+                          className="gui-progress-fill transition-all duration-300"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+
+                      <p className="text-[11px] font-semibold text-[#5c6672]">
+                        {eligible
+                          ? `Ready to cash in ${t.pointsCost.toLocaleString()} points for ${t.rewardLabel}!`
+                          : `Need ${needed.toLocaleString()} more points to unlock.`}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!eligible || redeemMutation.isPending}
+                      aria-disabled={!eligible || redeemMutation.isPending}
+                      onClick={() => {
+                        if (tokens >= t.pointsCost && !redeemMutation.isPending) {
+                          redeemMutation.mutate(t.tier);
+                        }
+                      }}
+                      className={`w-full py-2.5 px-4 text-xs uppercase tracking-wider ${
+                        eligible
+                          ? `${t.btnClass}`
+                          : "gui-btn gui-btn-white opacity-55 cursor-not-allowed"
+                      }`}
+                      data-testid={`btn-claim-reward-tier-${t.tier}`}
+                    >
+                      {redeemMutation.isPending ? "Claiming..." : "Claim Reward"}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          )}
+
+            {/* Claimed Tickets History */}
+            {tickets.length > 0 && (
+              <div className="border-t-2 border-dashed border-[#cbd5e1] pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[#232931] flex items-center gap-1.5">
+                    <Gift className="h-3.5 w-3.5 text-[#f05d30]" />
+                    Your Cashed-In Reward Tickets ({tickets.length})
+                  </h3>
+                  <Link
+                    href="/orders"
+                    className="font-display text-xs font-bold text-[#177db8] hover:text-[#232931]"
+                  >
+                    View in All Orders →
+                  </Link>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
+                  {tickets.map((tk) => {
+                    const isCopied = copiedId === tk.ticketCode;
+                    return (
+                      <div
+                        key={tk.id}
+                        className="gui-panel-cream p-3 space-y-2 text-left"
+                        data-testid={`claimed-ticket-${tk.id}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-bold text-[#232931]">
+                            {tk.ticketCode}
+                          </span>
+                          <span className="gui-counter-blue text-[11px]">
+                            Tier {tk.tier} · {tk.cardsCount}{" "}
+                            {tk.cardsCount === 1 ? "Card" : "Cards"}
+                          </span>
+                        </div>
+                        <pre className="text-[11px] font-mono text-[#232931] bg-white border-2 border-[#232931] rounded-lg p-2 overflow-x-auto whitespace-pre-wrap break-all">
+                          {tk.deliveryContent}
+                        </pre>
+                        <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(tk.ticketCode, tk.deliveryContent)}
+                            className="gui-btn gui-btn-yellow h-7 px-2.5 text-[11px]"
+                            data-testid={`btn-copy-ticket-${tk.id}`}
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#15803d]" />
+                                <span className="text-[#15803d]">Copied!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copy Cards</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLocation(`/order/${tk.orderId}`)}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-[#177db8] hover:text-[#232931]"
+                          >
+                            <span>Order #{tk.orderId}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

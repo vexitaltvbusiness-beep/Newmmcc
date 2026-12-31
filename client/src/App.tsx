@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useForebitPolling } from "@/hooks/use-forebit-polling";
-import { useEffect } from "react";
+import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 
 // Pages
@@ -45,7 +45,7 @@ function LoadingScreen() {
   return (
     <main className="min-h-screen flex flex-col items-center justify-center gap-3 bg-background text-foreground">
       <Loader2 className="h-6 w-6 animate-spin text-primary" aria-hidden="true" />
-      <p className="text-sm text-muted-foreground">Connecting to ComicsCC…</p>
+      <p className="text-sm text-muted-foreground">Connecting to FoxyCards…</p>
     </main>
   );
 }
@@ -193,14 +193,55 @@ function Router() {
   );
 }
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Unexpected application error" };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Application render error:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <main className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#77889e] px-6 text-center text-[#232931]">
+          <div className="max-w-md rounded-xl border-[2.5px] border-[#232931] bg-white p-6 shadow-[0_4px_0_#232931]">
+            <h1 className="text-xl font-bold">Something went wrong</h1>
+            <p className="mt-2 text-sm text-[#4b5563]">
+              FoxyCards encountered a display error. Reload to continue.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 inline-flex items-center gap-2 rounded-lg border-[2px] border-[#232931] bg-[#f05d30] px-4 py-2 text-sm font-bold text-white"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Reload page
+            </button>
+          </div>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <Toaster />
-        <Router />
-      </TooltipProvider>
-    </QueryClientProvider>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Toaster />
+          <Router />
+        </TooltipProvider>
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }
 

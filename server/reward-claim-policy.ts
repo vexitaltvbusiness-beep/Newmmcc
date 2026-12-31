@@ -17,6 +17,6 @@ export function getClaimAccess(input: {
   return { allowed: true };
 }
 
-export function remainingClaimSlots(used: number): number {
-  return Math.max(0, CLAIM_LIMIT_PER_WINDOW - used);
+export function remainingClaimSlots(used: number, limit: number = CLAIM_LIMIT_PER_WINDOW): number {
+  return Math.max(0, limit - used);
 }

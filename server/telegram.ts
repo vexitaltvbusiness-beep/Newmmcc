@@ -2,47 +2,27 @@ import { Bot, InlineKeyboard, type Context } from "grammy";
 import { createHash } from "crypto";
 import { pool } from "./db.js";
 import { log } from "./logger.js";
-import { CLAIM_LIMIT_PER_WINDOW, getClaimAccess } from "./reward-claim-policy.js";
+import { getClaimAccess } from "./reward-claim-policy.js";
 import { MAX_LICENSE_FILE_BYTES, parseLicenseKeyFile } from "./license-key-file.js";
-import { hasRequiredTelegramName, TELEGRAM_NAME_KEYWORD as NAME_KEYWORD } from "./telegram-name-policy.js";
+import { hasRequiredTelegramName } from "./telegram-name-policy.js";
 import { isRequiredChannelMember } from "./telegram-channel-policy.js";
 import { ensureTelegramReferralSchema } from "./telegram-referrals.js";
 import { payPendingDailyReferralStartBonuses } from "./telegram-referral-rewards.js";
-
-const BROADCAST_MAX_CHARS = 1_000;
-const BROADCAST_MAX_RECIPIENTS = 500;
-const BROADCAST_COOLDOWN_MS = 60_000;
-let lastBroadcastAt = 0;
+import {
+  getEffectiveAdminIdSet,
+  getEffectiveChannelId,
+  getEffectiveChannelUrl,
+  getEffectiveGroupId,
+  getEffectiveNameKeyword,
+  getTelegramDropsConfig,
+  renderTelegramTemplate,
+  type TelegramDropsConfig,
+} from "./telegram-drops-config.js";
 
 const MD = { parse_mode: "Markdown" as const };
 
 function getTelegramToken() {
   return process.env.TELEGRAM_BOT_TOKEN ?? process.env.BOT_TOKEN;
-}
-
-function getGroupId() {
-  return process.env.TELEGRAM_GROUP_ID ?? process.env.Telegram_group_id ?? "";
-}
-
-function getJoinUrl() {
-  return process.env.TELEGRAM_JOIN_URL ?? "https://t.me/+uh_mmVGlIZFjM2Ux";
-}
-
-function getDailyJoinUrl() {
-  return process.env.DAILY_REWARDS_JOIN_URL ?? "";
-}
-
-function getDailyChannelId() {
-  return process.env.DAILY_REWARDS_CHANNEL_ID ?? "";
-}
-
-function getAdminIds() {
-  return new Set(
-    (process.env.TELEGRAM_ADMIN_IDS ?? "")
-      .split(",")
-      .map((id) => id.trim())
-      .filter(Boolean),
-  );
 }
 
 function getMatch(ctx: Context) {
@@ -53,29 +33,195 @@ function getChatId(ctx: Context) {
   return String(ctx.from?.id ?? ctx.chat?.id ?? "");
 }
 
-function hasKeyword(ctx: Context) {
-  return hasRequiredTelegramName(ctx.from?.first_name, ctx.from?.last_name);
+function formatCents(cents: number): string {
+  return `$${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
 }
 
-function botKeyboard() {
-  return new InlineKeyboard()
-    .text("💸 Daily reward", "daily_reward")
-    .text("💰 Earn $1 per referral", "daily_referrals")
-    .row()
-    .text("🎁 Claim Drops", "claim_reward")
-    .text("👤 Credit status", "account_status")
-    .row()
-    .url("📣 Join our channel", getDailyJoinUrl() || getJoinUrl());
+function buildBotKeyboard(config: TelegramDropsConfig) {
+  const keyboard = new InlineKeyboard();
+  const row1Buttons: Array<{ text: string; cb: string }> = [];
+  if (config.dailyRewardsEnabled) {
+    row1Buttons.push({ text: config.btnDailyReward || "💸 Daily reward", cb: "daily_reward" });
+  }
+  if (config.referralsEnabled) {
+    row1Buttons.push({ text: config.btnDailyReferrals || "💰 Earn $1 per referral", cb: "daily_referrals" });
+  }
+  if (row1Buttons.length > 0) {
+    for (const btn of row1Buttons) keyboard.text(btn.text, btn.cb);
+    keyboard.row();
+  }
+
+  if (config.dropsEnabled) {
+    keyboard.text(config.btnClaimDrops || "🎁 Claim Drops", "claim_reward");
+  }
+  keyboard.text(config.btnCreditStatus || "👤 Credit status", "account_status");
+  keyboard.row();
+
+  const channelUrl = getEffectiveChannelUrl(config);
+  if (channelUrl) {
+    keyboard.url(config.btnJoinChannel || "📣 Join our channel", channelUrl);
+  }
+
+  for (const custom of config.customButtons ?? []) {
+    if (custom.label && custom.url) {
+      keyboard.row().url(custom.label, custom.url);
+    }
+  }
+  return keyboard;
 }
 
-async function requiredChannelGate(ctx: Context, bot: Bot) {
-  const channelId = getDailyChannelId();
-  const joinUrl = getDailyJoinUrl();
+function buildChannelPostKeyboard(
+  config: TelegramDropsConfig,
+  overrideLabel?: string,
+  overrideUrl?: string,
+) {
+  const label = (overrideLabel ?? config.channelPostButtonLabel ?? "").trim();
+  if (!label) return undefined;
+  const fallbackBotUrl = config.botUsername ? `https://t.me/${config.botUsername}?start=claim` : getEffectiveChannelUrl(config);
+  const url = (overrideUrl ?? config.channelPostButtonUrl ?? "").trim() || fallbackBotUrl;
+  if (!url) return undefined;
+  return new InlineKeyboard().url(label, url);
+}
+
+export async function postToDropsChannel(options: {
+  message: string;
+  buttonLabel?: string;
+  buttonUrl?: string;
+  silent?: boolean;
+  protectContent?: boolean;
+  pin?: boolean;
+}): Promise<{ ok: true; chatId: string; messageId: number } | { ok: false; error: string }> {
+  const token = getTelegramToken();
+  if (!token) {
+    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured on the server." };
+  }
+  const config = await getTelegramDropsConfig();
+  const channelId = getEffectiveChannelId(config);
+  if (!channelId) {
+    return { ok: false, error: "Target Telegram Drops Channel ID is not configured." };
+  }
+
+  const bot = new Bot(token);
+  const replyMarkup = buildChannelPostKeyboard(config, options.buttonLabel, options.buttonUrl);
+  try {
+    const sent = await bot.api.sendMessage(channelId, options.message, {
+      ...MD,
+      disable_notification: options.silent ?? config.channelPostsSilent,
+      protect_content: options.protectContent ?? config.channelProtectContent,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
+    if (options.pin && sent?.message_id) {
+      await bot.api
+        .pinChatMessage(channelId, sent.message_id, {
+          disable_notification: options.silent ?? config.channelPostsSilent,
+        })
+        .catch((err) => console.warn("[telegram] failed to pin channel message:", err?.message ?? err));
+    }
+    return { ok: true, chatId: String(sent.chat?.id ?? channelId), messageId: sent.message_id };
+  } catch (error: any) {
+    const detail = error?.description || error?.message || "Failed to send message to channel.";
+    return { ok: false, error: detail };
+  }
+}
+
+export async function autoPostRestockAnnouncement(addedCount: number, availableCount: number) {
+  if (addedCount <= 0) return null;
+  const config = await getTelegramDropsConfig();
+  if (!config.autoPostRestock) return null;
+  const channelId = getEffectiveChannelId(config);
+  const token = getTelegramToken();
+  if (!channelId || !token) return null;
+
+  const message = renderTelegramTemplate(config.autoPostTemplate, {
+    brandName: config.brandName,
+    keyword: getEffectiveNameKeyword(config),
+    addedCount,
+    availableCount,
+    claimLimit: config.claimLimitPerWindow,
+    windowHours: config.claimWindowHours,
+    dailyReward: formatCents(config.dailyRewardCents),
+    referralBonus: formatCents(config.dailyReferralStartBonusCents),
+  });
+
+  const result = await postToDropsChannel({ message });
+  if (!result.ok) {
+    console.warn("[telegram] auto restock post skipped:", result.error);
+  }
+  return result;
+}
+
+export async function inspectDropsChannelStatus() {
+  const config = await getTelegramDropsConfig();
+  const channelId = getEffectiveChannelId(config);
+  const token = getTelegramToken();
+  if (!token) {
+    return {
+      botTokenConfigured: false,
+      channelConfigured: Boolean(channelId),
+      connected: false,
+      error: "TELEGRAM_BOT_TOKEN environment variable is not set.",
+    };
+  }
+  const bot = new Bot(token);
+  let botInfo: { id: number; username?: string; firstName: string } | null = null;
+  try {
+    const me = await bot.api.getMe();
+    botInfo = { id: me.id, username: me.username, firstName: me.first_name };
+  } catch (error: any) {
+    return {
+      botTokenConfigured: true,
+      channelConfigured: Boolean(channelId),
+      connected: false,
+      error: error?.description || error?.message || "Bot token authentication failed.",
+    };
+  }
+
+  if (!channelId) {
+    return {
+      botTokenConfigured: true,
+      channelConfigured: false,
+      connected: false,
+      bot: botInfo,
+      error: "Bot is online, but no Required / Drops Channel ID is configured yet.",
+    };
+  }
+
+  try {
+    const chat = await bot.api.getChat(channelId);
+    const memberCount = await bot.api.getChatMemberCount(channelId).catch(() => null);
+    return {
+      botTokenConfigured: true,
+      channelConfigured: true,
+      connected: true,
+      bot: botInfo,
+      channel: {
+        id: String(chat.id),
+        title: "title" in chat ? chat.title : config.requiredChannelTitle,
+        username: "username" in chat ? chat.username : undefined,
+        type: chat.type,
+        memberCount,
+      },
+    };
+  } catch (error: any) {
+    return {
+      botTokenConfigured: true,
+      channelConfigured: true,
+      connected: false,
+      bot: botInfo,
+      error: error?.description || error?.message || "Bot cannot access that channel ID. Make sure the bot is an admin in the channel.",
+    };
+  }
+}
+
+async function requiredChannelGate(ctx: Context, bot: Bot, config: TelegramDropsConfig) {
+  if (!config.requireChannelMembership) return true;
+  const channelId = getEffectiveChannelId(config);
+  const joinUrl = getEffectiveChannelUrl(config);
   const userId = ctx.from?.id;
   if (!userId) return false;
   if (!channelId) {
     console.error("[telegram] required channel gate blocked an update: channel ID is not configured");
-    await ctx.reply("The required AnonymousRoad.cc channel is not configured right now. Please try again later.");
+    await ctx.reply(`The required ${config.brandName} channel is not configured right now. Please try again later.`);
     return false;
   }
 
@@ -86,10 +232,10 @@ async function requiredChannelGate(ctx: Context, bot: Bot) {
   } catch (error: any) {
     console.error("[telegram] required channel membership check failed:", error?.message ?? error);
     const keyboard = new InlineKeyboard();
-    if (joinUrl) keyboard.url("📣 Join the required channel", joinUrl).row();
+    if (joinUrl) keyboard.url(`📣 Join ${config.requiredChannelTitle || "the channel"}`, joinUrl).row();
     keyboard.text("✅ Check membership", "required_channel_check");
     await ctx.reply(
-      "I couldn't verify your channel membership. Join the required AnonymousRoad.cc channel if needed, then tap “Check membership” or send /start again.",
+      `I couldn't verify your channel membership. Join the required ${config.brandName} channel if needed, then tap “Check membership” or send /start again.`,
       { reply_markup: keyboard },
     );
     return false;
@@ -97,30 +243,39 @@ async function requiredChannelGate(ctx: Context, bot: Bot) {
 
   if (isMember) return true;
   const keyboard = new InlineKeyboard();
-  if (joinUrl) keyboard.url("📣 Join the required channel", joinUrl).row();
+  if (joinUrl) keyboard.url(`📣 Join ${config.requiredChannelTitle || "the channel"}`, joinUrl).row();
   keyboard.text("✅ Check membership", "required_channel_check");
   await ctx.reply(
-    "🔒 Join the required AnonymousRoad.cc channel before using any bot command. After joining, tap “Check membership” or send /start again.",
-    { reply_markup: keyboard },
+    `🔒 Join *${config.requiredChannelTitle || config.brandName}* before using any bot command. After joining, tap “Check membership” or send /start again.`,
+    { ...MD, reply_markup: keyboard },
   );
   return false;
 }
 
-async function linkDailyRewards(ctx: Context, bot: Bot, providedCode?: string) {
+function checkMemberName(ctx: Context, config: TelegramDropsConfig): boolean {
+  if (!config.requireNameKeyword) return true;
+  return hasRequiredTelegramName(ctx.from?.first_name, ctx.from?.last_name, getEffectiveNameKeyword(config));
+}
+
+async function linkDailyRewards(ctx: Context, providedCode?: string) {
+  const config = await getTelegramDropsConfig();
+  const keyword = getEffectiveNameKeyword(config);
+  const botHandle = config.botUsername ? `@${config.botUsername}` : "the bot";
+
   if (ctx.chat?.type !== "private") {
     await ctx.reply(
-      "To link your account: on the AnonymousRoad.cc website open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to @OmniMarketCCBot in a private chat.",
+      `To link your account: on the ${config.brandName} website open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to ${botHandle} in a private chat.`,
     );
     return;
   }
-  if (!hasKeyword(ctx)) {
-    await ctx.reply(`Add ${NAME_KEYWORD} to your first or last name before linking your account.`);
+  if (!checkMemberName(ctx, config)) {
+    await ctx.reply(`Add ${keyword} to your first or last name before linking your account.`);
     return;
   }
   const code = (providedCode ?? getMatch(ctx)).replace(/\s+/g, "").toUpperCase();
   if (!/^[A-F0-9]{10}$/.test(code)) {
     await ctx.reply(
-      "Get your one-time code on the AnonymousRoad.cc website: Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE here in this private chat.",
+      `Get your one-time code on the ${config.brandName} website: Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE here in this private chat.`,
     );
     return;
   }
@@ -138,7 +293,7 @@ async function linkDailyRewards(ctx: Context, bot: Bot, providedCode?: string) {
     if (!userId) {
       await client.query("ROLLBACK");
       await ctx.reply(
-        "That code is invalid or expired. On the AnonymousRoad.cc website open Profile → Link Telegram Account and generate a new code.",
+        `That code is invalid or expired. On the ${config.brandName} website open Profile → Link Telegram Account and generate a new code.`,
       );
       return;
     }
@@ -149,7 +304,7 @@ async function linkDailyRewards(ctx: Context, bot: Bot, providedCode?: string) {
     );
     if (alreadyLinked.rows[0]) {
       await client.query("ROLLBACK");
-      await ctx.reply("This Telegram account or AnonymousRoad.cc account is already linked.");
+      await ctx.reply(`This Telegram account or ${config.brandName} account is already linked.`);
       return;
     }
     await client.query(
@@ -171,20 +326,28 @@ async function linkDailyRewards(ctx: Context, bot: Bot, providedCode?: string) {
   }
 
   let paidReferralCount = 0;
-  try {
-    paidReferralCount = await payPendingDailyReferralStartBonuses(String(ctx.from!.id));
-  } catch (error) {
-    console.error("[telegram] pending referral bonus payout failed after account linking:", error);
+  const bonusCents = config.dailyReferralStartBonusCents;
+  if (config.referralsEnabled && bonusCents > 0) {
+    try {
+      paidReferralCount = await payPendingDailyReferralStartBonuses(String(ctx.from!.id), pool, bonusCents);
+    } catch (error) {
+      console.error("[telegram] pending referral bonus payout failed after account linking:", error);
+    }
   }
+  const totalPaidCents = paidReferralCount * bonusCents;
   const bonusNote = paidReferralCount > 0
-    ? `\n\n💰 We also added $${paidReferralCount.toFixed(2)} for ${paidReferralCount} new referral${paidReferralCount === 1 ? "" : "s"}.`
+    ? `\n\n💰 We also added ${formatCents(totalPaidCents)} for ${paidReferralCount} new referral${paidReferralCount === 1 ? "" : "s"}.`
     : "";
   await ctx.reply(
-    `✅ Your AnonymousRoad.cc account is securely linked. Eligible daily rewards are credited automatically. Share /dailyref to earn $1 for each new user who starts the bot through your link.${bonusNote}`,
+    `✅ Your ${config.brandName} account is securely linked. Eligible daily rewards are credited automatically. Share /dailyref to earn ${formatCents(bonusCents)} for each new user who starts the bot through your link.${bonusNote}`,
   );
 }
 
-async function grantDailyReward(chatId: string) {
+async function grantDailyReward(chatId: string, config?: TelegramDropsConfig) {
+  const cfg = config ?? (await getTelegramDropsConfig());
+  if (!cfg.dailyRewardsEnabled || cfg.dailyRewardCents <= 0) {
+    return { status: "disabled" as const };
+  }
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -213,14 +376,16 @@ async function grantDailyReward(chatId: string) {
       await client.query("ROLLBACK");
       return { status: "already_paid" as const, amountCents: Number(previous.rows[0].amount_cents) };
     }
-    const referral = await client.query(
-      `SELECT r.id
-       FROM telegram_daily_reward_referrals r
-       JOIN telegram_daily_reward_accounts referrer ON referrer.chat_id = r.referrer_chat_id
-       WHERE r.referred_chat_id = $1`,
-      [chatId],
-    );
-    const amountCents = 100 + (referral.rows[0] ? 10 : 0);
+    const referral = cfg.referralsEnabled
+      ? await client.query(
+          `SELECT r.id
+           FROM telegram_daily_reward_referrals r
+           JOIN telegram_daily_reward_accounts referrer ON referrer.chat_id = r.referrer_chat_id
+           WHERE r.referred_chat_id = $1`,
+          [chatId],
+        )
+      : { rows: [] };
+    const amountCents = cfg.dailyRewardCents + (referral.rows[0] ? cfg.dailyReferralExtraCents : 0);
     await client.query(
       `INSERT INTO telegram_daily_reward_claims (chat_id, user_id, amount_cents)
        VALUES ($1, $2, $3)`,
@@ -253,11 +418,15 @@ export async function runDailyRewardSweep(bot: Bot) {
     lockAcquired = Boolean(lock.rows[0]?.locked);
     if (!lockAcquired) return;
     await ensureTelegramReferralSchema();
-    const channelId = getDailyChannelId();
-    if (!channelId) {
+    const config = await getTelegramDropsConfig();
+    if (!config.dailyRewardsEnabled || config.dailyRewardCents <= 0) return;
+
+    const channelId = getEffectiveChannelId(config);
+    if (config.requireChannelMembership && !channelId) {
       console.error("[telegram] daily reward sweep skipped: channel ID is not configured");
       return;
     }
+
     const candidates = await pool.query(
       `SELECT a.chat_id
        FROM telegram_daily_reward_accounts a
@@ -267,17 +436,25 @@ export async function runDailyRewardSweep(bot: Bot) {
        WHERE c.id IS NULL
        ORDER BY a.linked_at`,
     );
+    const keyword = getEffectiveNameKeyword(config);
     for (const candidate of candidates.rows) {
       const chatId = String(candidate.chat_id);
       try {
-        const member = await bot.api.getChatMember(channelId, Number(chatId));
-        if (!isRequiredChannelMember(member.status, member.status === "restricted" ? member.is_member : undefined)) continue;
-        if (!hasRequiredTelegramName(member.user.first_name, member.user.last_name)) continue;
-        const result = await grantDailyReward(chatId);
+        if (config.requireChannelMembership && channelId) {
+          const member = await bot.api.getChatMember(channelId, Number(chatId));
+          if (!isRequiredChannelMember(member.status, member.status === "restricted" ? member.is_member : undefined)) continue;
+          if (config.requireNameKeyword && !hasRequiredTelegramName(member.user.first_name, member.user.last_name, keyword)) continue;
+        } else if (config.requireNameKeyword) {
+          const chat = await bot.api.getChat(Number(chatId));
+          const first = "first_name" in chat ? chat.first_name : "";
+          const last = "last_name" in chat ? chat.last_name : "";
+          if (!hasRequiredTelegramName(first, last, keyword)) continue;
+        }
+        const result = await grantDailyReward(chatId, config);
         if (result.status === "paid") {
           await bot.api.sendMessage(
             Number(chatId),
-            `✅ Your automatic AnonymousRoad.cc daily reward of $${(result.amountCents / 100).toFixed(2)} has been added to your balance.`,
+            `✅ Your automatic ${config.brandName} daily reward of ${formatCents(result.amountCents)} has been added to your balance.`,
           ).catch((error) => console.warn("[telegram] could not notify daily reward recipient:", error?.message ?? error));
         }
       } catch (error: any) {
@@ -303,21 +480,32 @@ function startDailyRewardSweeper(bot: Bot) {
   dailyRewardSweepTimer.unref?.();
 }
 
-async function claimDailyReward(ctx: Context, bot: Bot) {
+async function claimDailyReward(ctx: Context) {
+  const config = await getTelegramDropsConfig();
+  if (!config.dailyRewardsEnabled) {
+    await ctx.reply("Daily rewards are currently paused.", { reply_markup: buildBotKeyboard(config) });
+    return;
+  }
+  const keyword = getEffectiveNameKeyword(config);
+  const botHandle = config.botUsername ? `@${config.botUsername}` : "the bot";
   if (ctx.chat?.type !== "private") {
     await ctx.reply("Check daily rewards in a private chat with the bot.");
     return;
   }
-  if (!hasKeyword(ctx)) {
-    await ctx.reply(`Keep ${NAME_KEYWORD} in your first or last name to earn the daily reward.`);
+  if (!checkMemberName(ctx, config)) {
+    await ctx.reply(`Keep ${keyword} in your first or last name to earn the daily reward.`);
     return;
   }
   const chatId = String(ctx.from?.id ?? "");
   try {
-    const result = await grantDailyReward(chatId);
+    const result = await grantDailyReward(chatId, config);
+    if (result.status === "disabled") {
+      await ctx.reply("Daily rewards are currently paused.");
+      return;
+    }
     if (result.status === "unlinked") {
       await ctx.reply(
-        "Link your account first: on the AnonymousRoad.cc website open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to @OmniMarketCCBot in a private chat.",
+        `Link your account first: on the ${config.brandName} website open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to ${botHandle} in a private chat.`,
       );
       return;
     }
@@ -326,11 +514,11 @@ async function claimDailyReward(ctx: Context, bot: Bot) {
       return;
     }
     if (result.status === "already_paid") {
-      await ctx.reply(`Today's automatic reward of $${(result.amountCents / 100).toFixed(2)} has already been added to your balance.`);
+      await ctx.reply(`Today's automatic reward of ${formatCents(result.amountCents)} has already been added to your balance.`);
       return;
     }
     await ctx.reply(
-      `✅ Today's automatic reward of $${(result.amountCents / 100).toFixed(2)} has been added to your AnonymousRoad.cc balance.`,
+      `✅ Today's automatic reward of ${formatCents(result.amountCents)} has been added to your ${config.brandName} balance.`,
     );
   } catch (error) {
     console.error("[telegram] daily reward status check failed:", error);
@@ -389,9 +577,12 @@ export async function ensureDropSchema() {
           id BIGSERIAL PRIMARY KEY,
           referrer_chat_id TEXT NOT NULL,
           referral_id BIGINT NOT NULL UNIQUE REFERENCES telegram_chat_referrals(id),
+          uses_remaining INTEGER NOT NULL DEFAULT 1,
           used_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE telegram_chat_referral_bonuses
+          ADD COLUMN IF NOT EXISTS uses_remaining INTEGER NOT NULL DEFAULT 1;
         CREATE TABLE IF NOT EXISTS telegram_suspensions (
           chat_id TEXT PRIMARY KEY,
           suspended_until TIMESTAMPTZ NOT NULL
@@ -418,7 +609,8 @@ async function registerMember(chatId: string, username: string | null, nameActiv
   return existing.rows.length === 0;
 }
 
-async function confirmReferral(referrerChatId: string, referredChatId: string, bot: Bot) {
+async function confirmReferral(referrerChatId: string, referredChatId: string, bot: Bot, config: TelegramDropsConfig) {
+  if (!config.referralsEnabled || config.referralBonusClaims <= 0) return;
   if (!referrerChatId || referrerChatId === referredChatId) return;
   const referrer = await pool.query("SELECT chat_id FROM telegram_chat_members WHERE chat_id = $1", [referrerChatId]);
   if (!referrer.rows[0]) return;
@@ -430,34 +622,39 @@ async function confirmReferral(referrerChatId: string, referredChatId: string, b
   );
   if (!referral.rows[0]) return;
   await pool.query(
-    `INSERT INTO telegram_chat_referral_bonuses (referrer_chat_id, referral_id)
-     VALUES ($1, $2) ON CONFLICT (referral_id) DO NOTHING`,
-    [referrerChatId, referral.rows[0].id],
+    `INSERT INTO telegram_chat_referral_bonuses (referrer_chat_id, referral_id, uses_remaining)
+     VALUES ($1, $2, $3) ON CONFLICT (referral_id) DO NOTHING`,
+    [referrerChatId, referral.rows[0].id, config.referralBonusClaims],
   );
   await bot.api.sendMessage(
     referrerChatId,
-    "🎉 Referral confirmed! Your friend started the bot, so you received one extra drop claim.",
+    `🎉 Referral confirmed! Your friend started the bot, so you received *${config.referralBonusClaims}* extra drop claim${config.referralBonusClaims === 1 ? "" : "s"}.`,
     MD,
   ).catch(() => {});
 }
 
-async function claimDrop(chatId: string) {
+async function claimDrop(chatId: string, config: TelegramDropsConfig) {
+  const windowHours = Math.max(1, config.claimWindowHours);
+  const claimLimit = Math.max(1, config.claimLimitPerWindow);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`license-claim:${chatId}`]);
     const usedResult = await client.query(
       `SELECT COUNT(*)::int AS count FROM telegram_license_claims
-       WHERE chat_id = $1 AND claimed_at >= NOW() - INTERVAL '24 hours'`,
-      [chatId],
+       WHERE chat_id = $1 AND claimed_at >= NOW() - ($2::int * INTERVAL '1 hour')`,
+      [chatId, windowHours],
     );
     const used = Number(usedResult.rows[0]?.count ?? 0);
-    const bonusResult = await client.query(
-      `SELECT COUNT(*)::int AS count FROM telegram_chat_referral_bonuses
-       WHERE referrer_chat_id = $1 AND used_at IS NULL`,
-      [chatId],
-    );
-    const allowance = CLAIM_LIMIT_PER_WINDOW + Number(bonusResult.rows[0]?.count ?? 0);
+    const bonusResult = config.referralsEnabled
+      ? await client.query(
+          `SELECT COALESCE(SUM(uses_remaining), 0)::int AS count FROM telegram_chat_referral_bonuses
+           WHERE referrer_chat_id = $1 AND used_at IS NULL AND uses_remaining > 0`,
+          [chatId],
+        )
+      : { rows: [{ count: 0 }] };
+    const bonusRemaining = Number(bonusResult.rows[0]?.count ?? 0);
+    const allowance = claimLimit + bonusRemaining;
     if (used >= allowance) {
       await client.query("COMMIT");
       return { ok: false as const, reason: "limit" as const };
@@ -474,10 +671,10 @@ async function claimDrop(chatId: string) {
     }
 
     let bonusId: number | null = null;
-    if (used >= CLAIM_LIMIT_PER_WINDOW) {
+    if (used >= claimLimit) {
       const bonus = await client.query(
-        `SELECT id FROM telegram_chat_referral_bonuses
-         WHERE referrer_chat_id = $1 AND used_at IS NULL
+        `SELECT id, uses_remaining FROM telegram_chat_referral_bonuses
+         WHERE referrer_chat_id = $1 AND used_at IS NULL AND uses_remaining > 0
          ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1`,
         [chatId],
       );
@@ -486,7 +683,13 @@ async function claimDrop(chatId: string) {
         return { ok: false as const, reason: "limit" as const };
       }
       bonusId = bonus.rows[0].id;
-      await client.query("UPDATE telegram_chat_referral_bonuses SET used_at = NOW() WHERE id = $1", [bonusId]);
+      const nextRemaining = Math.max(0, Number(bonus.rows[0].uses_remaining ?? 1) - 1);
+      await client.query(
+        `UPDATE telegram_chat_referral_bonuses
+         SET uses_remaining = $1, used_at = CASE WHEN $1 <= 0 THEN NOW() ELSE NULL END
+         WHERE id = $2`,
+        [nextRemaining, bonusId],
+      );
     }
 
     await client.query(
@@ -500,8 +703,17 @@ async function claimDrop(chatId: string) {
        VALUES ($1, NULL, $2, $3)`,
       [chatId, drop.rows[0].id, bonusId],
     );
+    const availableAfterRes = await client.query(
+      `SELECT COUNT(*)::int AS count FROM telegram_license_drops WHERE claimed_by IS NULL AND claimed_chat_id IS NULL`,
+    );
+    const availableAfter = Number(availableAfterRes.rows[0]?.count ?? 0);
     await client.query("COMMIT");
-    return { ok: true as const, licenseKey: drop.rows[0].license_key, remaining: Math.max(0, allowance - used - 1) };
+    return {
+      ok: true as const,
+      licenseKey: drop.rows[0].license_key,
+      remaining: Math.max(0, allowance - used - 1),
+      availableAfter,
+    };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
@@ -510,24 +722,29 @@ async function claimDrop(chatId: string) {
   }
 }
 
-async function getClaimStatus(chatId: string) {
+async function getClaimStatus(chatId: string, config: TelegramDropsConfig) {
+  const windowHours = Math.max(1, config.claimWindowHours);
+  const claimLimit = Math.max(1, config.claimLimitPerWindow);
   const usedResult = await pool.query(
     `SELECT COUNT(*)::int AS count FROM telegram_license_claims
-     WHERE chat_id = $1 AND claimed_at >= NOW() - INTERVAL '24 hours'`,
-    [chatId],
+     WHERE chat_id = $1 AND claimed_at >= NOW() - ($2::int * INTERVAL '1 hour')`,
+    [chatId, windowHours],
   );
-  const bonusResult = await pool.query(
-    `SELECT COUNT(*)::int AS count FROM telegram_chat_referral_bonuses
-     WHERE referrer_chat_id = $1 AND used_at IS NULL`,
-    [chatId],
-  );
-  const allowance = CLAIM_LIMIT_PER_WINDOW + Number(bonusResult.rows[0]?.count ?? 0);
+  const bonusResult = config.referralsEnabled
+    ? await pool.query(
+        `SELECT COALESCE(SUM(uses_remaining), 0)::int AS count FROM telegram_chat_referral_bonuses
+         WHERE referrer_chat_id = $1 AND used_at IS NULL AND uses_remaining > 0`,
+        [chatId],
+      )
+    : { rows: [{ count: 0 }] };
+  const allowance = claimLimit + Number(bonusResult.rows[0]?.count ?? 0);
   return { used: Number(usedResult.rows[0]?.count ?? 0), allowance };
 }
 
 async function sendStatus(ctx: Context) {
+  const config = await getTelegramDropsConfig();
   const chatId = getChatId(ctx);
-  const claims = await getClaimStatus(chatId);
+  const claims = await getClaimStatus(chatId, config);
   const stock = await pool.query(
     "SELECT COUNT(*)::int AS count FROM telegram_license_drops WHERE claimed_by IS NULL AND claimed_chat_id IS NULL",
   );
@@ -538,24 +755,35 @@ async function sendStatus(ctx: Context) {
   const suspendedUntil = suspension.rows[0]?.suspended_until
     ? new Date(suspension.rows[0].suspended_until)
     : null;
-  const access = getClaimAccess({ hasRequiredName: hasKeyword(ctx), suspendedUntil });
+  const hasRequiredName = checkMemberName(ctx, config);
+  const access = getClaimAccess({ hasRequiredName, suspendedUntil });
+  const keyword = getEffectiveNameKeyword(config);
   const accessLine = access.allowed
     ? "✅ Active"
     : access.reason === "suspended"
       ? `⛔ Suspended until *${suspendedUntil?.toISOString().replace(".000Z", " UTC")}*`
-      : `⚠️ Add *${NAME_KEYWORD}* to your first or last name`;
+      : `⚠️ Add *${keyword}* to your first or last name`;
 
   await ctx.reply(
     `👤 *Drop claim status*\n\n` +
     `Access: ${accessLine}\n` +
-    `Claims in the last 24 hours: *${claims.used}/${claims.allowance} used*\n` +
+    `Claims in the last ${config.claimWindowHours}h: *${claims.used}/${claims.allowance} used*\n` +
     `Claims remaining: *${Math.max(0, claims.allowance - claims.used)}*\n` +
     `Available drops: *${Number(stock.rows[0]?.count ?? 0)}*`,
-    { ...MD, reply_markup: botKeyboard() },
+    { ...MD, reply_markup: buildBotKeyboard(config) },
   );
 }
 
 async function sendClaim(ctx: Context) {
+  const config = await getTelegramDropsConfig();
+  if (!config.dropsEnabled) {
+    await ctx.reply("📭 Drop claims are currently paused by an administrator.", {
+      ...MD,
+      reply_markup: buildBotKeyboard(config),
+    });
+    return;
+  }
+
   const chatId = getChatId(ctx);
   const suspension = await pool.query(
     "SELECT suspended_until FROM telegram_suspensions WHERE chat_id = $1 AND suspended_until > NOW()",
@@ -564,62 +792,95 @@ async function sendClaim(ctx: Context) {
   const suspendedUntil = suspension.rows[0]?.suspended_until
     ? new Date(suspension.rows[0].suspended_until)
     : null;
-  const access = getClaimAccess({ hasRequiredName: hasKeyword(ctx), suspendedUntil });
+  const hasRequiredName = checkMemberName(ctx, config);
+  const access = getClaimAccess({ hasRequiredName, suspendedUntil });
+  const keyword = getEffectiveNameKeyword(config);
   if (!access.allowed) {
     await ctx.reply(
       access.reason === "suspended"
         ? `⛔ Your drop-claim access is suspended until *${suspendedUntil?.toISOString().replace(".000Z", " UTC")}*.`
-        : `⚠️ Add *${NAME_KEYWORD}* to your Telegram first or last name, then try /claim again.`,
-      { ...MD, reply_markup: botKeyboard() },
+        : `⚠️ Add *${keyword}* to your Telegram first or last name, then try /claim again.`,
+      { ...MD, reply_markup: buildBotKeyboard(config) },
     );
     return;
   }
 
-  const result = await claimDrop(chatId);
+  const result = await claimDrop(chatId, config);
+  const templateVars = {
+    brandName: config.brandName,
+    keyword,
+    claimLimit: config.claimLimitPerWindow,
+    windowHours: config.claimWindowHours,
+    dailyReward: formatCents(config.dailyRewardCents),
+    referralBonus: formatCents(config.dailyReferralStartBonusCents),
+  };
+
   if (!result.ok) {
-    await ctx.reply(
-      result.reason === "empty"
-        ? "📭 There are no drops available right now. Please check back later."
-        : `⏳ Your drop-claim allowance is used. Try again after 24 hours.`,
-      { ...MD, reply_markup: botKeyboard() },
-    );
+    const msg = result.reason === "empty"
+      ? renderTelegramTemplate(config.emptyDropsMessage, templateVars)
+      : renderTelegramTemplate(config.limitReachedMessage, templateVars);
+    await ctx.reply(msg, { ...MD, reply_markup: buildBotKeyboard(config) });
     return;
   }
-  await ctx.reply(
-    `🎁 *Your drop:*\n\n${result.licenseKey}\n\nClaims remaining in the last 24 hours: ${result.remaining}`,
-    { ...MD, reply_markup: botKeyboard() },
-  );
+
+  const header = renderTelegramTemplate(config.dropDeliveryHeader, {
+    ...templateVars,
+    remaining: result.remaining,
+    availableCount: result.availableAfter,
+  });
+  const footer = renderTelegramTemplate(config.dropDeliveryFooter, {
+    ...templateVars,
+    remaining: result.remaining,
+    availableCount: result.availableAfter,
+  });
+  const body = footer ? `${header}\n\n${result.licenseKey}\n\n${footer}` : `${header}\n\n${result.licenseKey}`;
+  await ctx.reply(body, { ...MD, reply_markup: buildBotKeyboard(config) });
+
+  if (config.postClaimNoticeToChannel && getEffectiveChannelId(config)) {
+    const notice = renderTelegramTemplate(config.claimNoticeTemplate, {
+      ...templateVars,
+      availableCount: result.availableAfter,
+      remaining: result.remaining,
+    });
+    void postToDropsChannel({ message: notice, silent: true }).catch(() => {});
+  }
 }
 
-async function handleNameState(ctx: Context) {
+async function handleNameState(ctx: Context, config: TelegramDropsConfig) {
   const chatId = getChatId(ctx);
-  if (!chatId) return;
-  const nowHas = hasKeyword(ctx);
+  if (!chatId || !config.requireNameKeyword) return;
+  const keyword = getEffectiveNameKeyword(config);
+  const nowHas = hasRequiredTelegramName(ctx.from?.first_name, ctx.from?.last_name, keyword);
   const current = await pool.query("SELECT name_active FROM telegram_chat_members WHERE chat_id = $1", [chatId]);
   await pool.query(
     `INSERT INTO telegram_chat_members (chat_id, telegram_username, name_active)
      VALUES ($1, $2, $3)
      ON CONFLICT (chat_id) DO UPDATE
-     SET telegram_username = EXCLUDED.telegram_username`,
+     SET telegram_username = EXCLUDED.telegram_username,
+         name_active = EXCLUDED.name_active`,
     [chatId, ctx.from?.username ?? null, nowHas],
   );
   const hadBefore = current.rows[0]?.name_active === true;
   if (nowHas && !hadBefore) {
-    await ctx.reply(`✅ Your name is active. You can now claim drops with /claim.\n\nKeep *${NAME_KEYWORD}* in your name.`, MD);
-  } else if (!nowHas && hadBefore) {
+    await ctx.reply(`✅ Your name is active. You can now claim drops with /claim.\n\nKeep *${keyword}* in your name.`, MD);
+  } else if (!nowHas && hadBefore && config.suspensionDays > 0) {
     await pool.query(
       `INSERT INTO telegram_suspensions (chat_id, suspended_until)
-       VALUES ($1, NOW() + INTERVAL '3 days')
+       VALUES ($1, NOW() + ($2::int * INTERVAL '1 day'))
        ON CONFLICT (chat_id) DO UPDATE SET suspended_until = EXCLUDED.suspended_until`,
-      [chatId],
+      [chatId, config.suspensionDays],
     );
-      await ctx.reply(`⚠️ *${NAME_KEYWORD}* was removed from your name. Drop access is suspended for 3 days.`, MD);
+    await ctx.reply(
+      `⚠️ *${keyword}* was removed from your name. Drop access is suspended for ${config.suspensionDays} day${config.suspensionDays === 1 ? "" : "s"}.`,
+      MD,
+    );
   }
 }
 
 async function uploadDrops(ctx: Context, bot: Bot, token: string) {
+  const config = await getTelegramDropsConfig();
   const chatId = getChatId(ctx);
-  if (!getAdminIds().has(chatId)) {
+  if (!getEffectiveAdminIdSet(config).has(chatId)) {
     await ctx.reply("❌ Only authorized bot administrators can upload drops.", MD);
     return;
   }
@@ -645,7 +906,18 @@ async function uploadDrops(ctx: Context, bot: Bot, token: string) {
        ON CONFLICT (license_key) DO NOTHING RETURNING id`,
       [keys, chatId],
     );
-    await ctx.reply(`✅ Drop inventory updated.\n\nAdded: *${result.rowCount ?? 0}*\nSkipped duplicates: ${keys.length - (result.rowCount ?? 0)}`, MD);
+    const addedCount = result.rowCount ?? 0;
+    const stockRes = await pool.query(
+      `SELECT COUNT(*)::int AS count FROM telegram_license_drops WHERE claimed_by IS NULL AND claimed_chat_id IS NULL`,
+    );
+    const availableCount = Number(stockRes.rows[0]?.count ?? 0);
+    await ctx.reply(
+      `✅ Drop inventory updated.\n\nAdded: *${addedCount}*\nSkipped duplicates: ${keys.length - addedCount}\nAvailable stock: *${availableCount}*`,
+      MD,
+    );
+    if (addedCount > 0) {
+      await autoPostRestockAnnouncement(addedCount, availableCount);
+    }
   } catch (error: any) {
     console.error("[telegram] free-credit upload failed:", error?.message ?? error);
     await ctx.reply(`❌ Upload failed: ${error?.message ?? "Invalid credit file"}`);
@@ -656,47 +928,51 @@ function registerDropHandlers(bot: Bot, token: string) {
   const schemaReady = Promise.all([ensureDropSchema(), ensureTelegramReferralSchema()]).catch((error) => {
     console.error("[telegram] free-credit schema setup failed:", error);
   });
-  bot.use(async (ctx, next) => {
-    if (!(await requiredChannelGate(ctx, bot))) return;
-    return next();
-  });
   bot.use(async (_ctx, next) => {
     await schemaReady;
     return next();
   });
   bot.use(async (ctx, next) => {
-    const groupId = getGroupId();
+    const config = await getTelegramDropsConfig();
+    if (!(await requiredChannelGate(ctx, bot, config))) return;
+    return next();
+  });
+  bot.use(async (ctx, next) => {
+    const config = await getTelegramDropsConfig();
+    const groupId = getEffectiveGroupId(config);
     const userId = ctx.from?.id;
     const text = (ctx.message as { text?: string } | undefined)?.text ?? "";
     const callback = ctx.callbackQuery?.data ?? "";
     const dailyFlow = text.startsWith("/start") || text.startsWith("/daily") || text.startsWith("/link") ||
       callback.startsWith("daily_") || callback.startsWith("required_channel_");
-    if (dailyFlow) return next();
-    if (!groupId || !userId) return next();
+    if (dailyFlow || !config.requireGroupMembership || !groupId || !userId) return next();
     try {
       const member = await ctx.api.getChatMember(groupId, userId);
       if (["creator", "administrator", "member", "restricted"].includes(member.status)) return next();
-      await ctx.reply(`🔒 Join the group before using the free-credit bot.\n\n👉 ${getJoinUrl()}`);
+      await ctx.reply(`🔒 Join the group before using the drops bot.\n\n👉 ${config.requiredGroupUrl || getEffectiveChannelUrl(config)}`);
     } catch (error: any) {
       console.error("[telegram] group membership check failed:", error?.message ?? error);
-      await ctx.reply(`🔒 Join the group before using the free-credit bot.\n\n👉 ${getJoinUrl()}`);
+      await ctx.reply(`🔒 Join the group before using the drops bot.\n\n👉 ${config.requiredGroupUrl || getEffectiveChannelUrl(config)}`);
     }
   });
   bot.use(async (ctx, next) => {
     const messageText = (ctx.message as { text?: string } | undefined)?.text ?? "";
     if (messageText.startsWith("/start")) return next();
-    handleNameState(ctx).catch((error) => console.error("[telegram] name check failed:", error?.message ?? error));
+    const config = await getTelegramDropsConfig();
+    handleNameState(ctx, config).catch((error) => console.error("[telegram] name check failed:", error?.message ?? error));
     return next();
   });
 
   bot.command("start", async (ctx) => {
+    const config = await getTelegramDropsConfig();
     const chatId = getChatId(ctx);
-    const isNew = await registerMember(chatId, ctx.from?.username ?? null, hasKeyword(ctx));
+    const keyword = getEffectiveNameKeyword(config);
+    const isNew = await registerMember(chatId, ctx.from?.username ?? null, checkMemberName(ctx, config));
     const match = getMatch(ctx);
     if (isNew && match.startsWith("ref_")) {
-      await confirmReferral(match.slice(4).trim(), chatId, bot);
+      await confirmReferral(match.slice(4).trim(), chatId, bot, config);
     }
-    if (match.startsWith("daily_")) {
+    if (match.startsWith("daily_") && config.referralsEnabled) {
       const referrerChatId = match.slice(6).trim();
       if (isNew && /^\d+$/.test(referrerChatId) && referrerChatId !== chatId) {
         const referral = await pool.query(
@@ -707,9 +983,9 @@ function registerDropHandlers(bot: Bot, token: string) {
            RETURNING id`,
           [referrerChatId, chatId],
         );
-        if (referral.rowCount) {
+        if (referral.rowCount && config.dailyReferralStartBonusCents > 0) {
           try {
-            await payPendingDailyReferralStartBonuses(referrerChatId);
+            await payPendingDailyReferralStartBonuses(referrerChatId, pool, config.dailyReferralStartBonusCents);
           } catch (error) {
             console.error("[telegram] referral start bonus payout failed:", error);
           }
@@ -717,70 +993,94 @@ function registerDropHandlers(bot: Bot, token: string) {
       }
     }
     if (match.startsWith("link_")) {
-      await linkDailyRewards(ctx, bot, match.slice("link_".length));
+      await linkDailyRewards(ctx, match.slice("link_".length));
       return;
     }
-    await ctx.reply(
-      `👋 Welcome to AnonymousRoad.cc rewards!\n\n` +
-      `Join our channel, keep *${NAME_KEYWORD}* in your Telegram first or last name, and link your AnonymousRoad.cc account to receive $1.00 automatically each qualifying day.\n\n` +
-      `🔗 *Link your account:* On the AnonymousRoad.cc website, open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to this bot in a private chat.\n\n` +
-      `💰 *Highly recommended:* Share your /dailyref link. Earn a one-time $1 for each new user who starts the bot through your link. You must link your account to receive referral payouts.\n\n` +
-      `/daily — check today's reward status\n/dailyref — get your recommended $1 referral link\n/link CODE — finish linking with your website code\n\n` +
-      `Claim drops with /claim.`,
-      { ...MD, reply_markup: botKeyboard() },
-    );
+    if (match === "claim") {
+      await sendClaim(ctx);
+      return;
+    }
+    const welcomeText = renderTelegramTemplate(config.welcomeMessage, {
+      brandName: config.brandName,
+      keyword,
+      claimLimit: config.claimLimitPerWindow,
+      windowHours: config.claimWindowHours,
+      dailyReward: formatCents(config.dailyRewardCents),
+      referralBonus: formatCents(config.dailyReferralStartBonusCents),
+    });
+    await ctx.reply(welcomeText, { ...MD, reply_markup: buildBotKeyboard(config) });
   });
-  bot.command("link", (ctx) => linkDailyRewards(ctx, bot));
-  bot.command("daily", (ctx) => claimDailyReward(ctx, bot));
+
+  bot.command("link", (ctx) => linkDailyRewards(ctx));
+  bot.command("daily", (ctx) => claimDailyReward(ctx));
   bot.command("dailyref", async (ctx) => {
+    const config = await getTelegramDropsConfig();
+    if (!config.referralsEnabled) {
+      await ctx.reply("Referrals are currently disabled.");
+      return;
+    }
+    const keyword = getEffectiveNameKeyword(config);
     if (ctx.chat?.type !== "private") {
       await ctx.reply("Request your referral link in a private chat with the bot.");
       return;
     }
-    if (!hasKeyword(ctx)) {
-      await ctx.reply(`Keep ${NAME_KEYWORD} in your first or last name before sharing a reward link.`);
+    if (!checkMemberName(ctx, config)) {
+      await ctx.reply(`Keep ${keyword} in your first or last name before sharing a reward link.`);
       return;
     }
     const chatId = getChatId(ctx);
-    try {
-      await payPendingDailyReferralStartBonuses(chatId);
-    } catch (error) {
-      console.error("[telegram] pending referral bonus payout failed:", error);
+    if (config.dailyReferralStartBonusCents > 0) {
+      try {
+        await payPendingDailyReferralStartBonuses(chatId, pool, config.dailyReferralStartBonusCents);
+      } catch (error) {
+        console.error("[telegram] pending referral bonus payout failed:", error);
+      }
     }
     const info = await bot.api.getMe();
     await ctx.reply(
-      `⭐ Highly recommended: share this referral link. You earn $1 once for each new user who starts the bot through it:\nhttps://t.me/${info.username}?start=daily_${chatId}\n\n` +
-      `You can share before linking your account, but link your AnonymousRoad.cc account to receive the $1 in your balance. Your friend can also earn an extra $0.10 per qualifying day.`,
+      `⭐ Share this referral link. You earn ${formatCents(config.dailyReferralStartBonusCents)} once for each new user who starts the bot through it:\nhttps://t.me/${info.username}?start=daily_${chatId}\n\n` +
+      `You can share before linking your account, but link your ${config.brandName} account to receive payouts in your balance. Your friend can also earn an extra ${formatCents(config.dailyReferralExtraCents)} per qualifying day.`,
     );
   });
+
   bot.callbackQuery("daily_reward", async (ctx) => {
     await ctx.answerCallbackQuery();
-    await claimDailyReward(ctx, bot);
+    await claimDailyReward(ctx);
   });
+
   bot.callbackQuery("daily_referrals", async (ctx) => {
     await ctx.answerCallbackQuery();
+    const config = await getTelegramDropsConfig();
+    if (!config.referralsEnabled) {
+      await ctx.reply("Referrals are currently disabled.");
+      return;
+    }
+    const keyword = getEffectiveNameKeyword(config);
     if (ctx.chat?.type !== "private") {
       await ctx.reply("Request your referral link in a private chat with the bot.");
       return;
     }
-    if (!hasKeyword(ctx)) {
-      await ctx.reply(`Keep ${NAME_KEYWORD} in your Telegram first or last name before sharing your link.`);
+    if (!checkMemberName(ctx, config)) {
+      await ctx.reply(`Keep ${keyword} in your Telegram first or last name before sharing your link.`);
       return;
     }
     const chatId = getChatId(ctx);
-    try {
-      await payPendingDailyReferralStartBonuses(chatId);
-    } catch (error) {
-      console.error("[telegram] pending referral bonus payout failed:", error);
+    if (config.dailyReferralStartBonusCents > 0) {
+      try {
+        await payPendingDailyReferralStartBonuses(chatId, pool, config.dailyReferralStartBonusCents);
+      } catch (error) {
+        console.error("[telegram] pending referral bonus payout failed:", error);
+      }
     }
     const info = await bot.api.getMe();
     await ctx.reply(
-      `⭐ Highly recommended: earn $1 once for each new user who starts the bot through your daily-rewards referral link:\n` +
+      `⭐ Earn ${formatCents(config.dailyReferralStartBonusCents)} once for each new user who starts the bot through your referral link:\n` +
       `https://t.me/${info.username}?start=daily_${chatId}\n\n` +
-      `You can share this before linking. To receive payouts, open the AnonymousRoad.cc website → Profile → Link Telegram Account → Generate Telegram link code, then send /link CODE to this bot in a private chat.\n\n` +
-      `Your friend can earn an extra $0.10 per qualifying day.`,
+      `You can share this before linking. To receive payouts, open ${config.brandName} → Profile → Link Telegram Account → Generate Telegram link code, then send /link CODE to this bot in a private chat.\n\n` +
+      `Your friend can earn an extra ${formatCents(config.dailyReferralExtraCents)} per qualifying day.`,
     );
   });
+
   bot.callbackQuery("required_channel_check", async (ctx) => {
     await ctx.answerCallbackQuery();
     await ctx.reply("✅ Channel membership confirmed. Send /start or use any bot command.");
@@ -796,26 +1096,34 @@ function registerDropHandlers(bot: Bot, token: string) {
     await sendStatus(ctx);
   });
   bot.command("ref", async (ctx) => {
+    const config = await getTelegramDropsConfig();
+    if (!config.referralsEnabled) {
+      await ctx.reply("Referrals are currently disabled.");
+      return;
+    }
     const chatId = getChatId(ctx);
-    await registerMember(chatId, ctx.from?.username ?? null, hasKeyword(ctx));
+    await registerMember(chatId, ctx.from?.username ?? null, checkMemberName(ctx, config));
     const info = await bot.api.getMe();
-    await ctx.reply(`🔗 Your referral link:\nhttps://t.me/${info.username}?start=ref_${chatId}`);
+    await ctx.reply(`🔗 Your drop referral link:\nhttps://t.me/${info.username}?start=ref_${chatId}`);
   });
   bot.on("message:document", async (ctx) => {
     await uploadDrops(ctx, bot, token);
   });
   bot.command("help", async (ctx) => {
+    const config = await getTelegramDropsConfig();
     await ctx.reply(
-      `*AnonymousRoad.cc Bot Help*\n\n` +
+      `*${config.brandName} Bot Help*\n\n` +
       `*Link your account for daily rewards:*\n` +
-      `On the AnonymousRoad.cc website open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to this bot in a private chat.\n\n` +
+      `On ${config.brandName} open Profile → Link Telegram Account → Generate Telegram link code. Then send /link CODE to this bot in a private chat.\n\n` +
       `*Daily rewards:*\n` +
-      `/daily — check today's reward\n` +
-      `/dailyref — get a highly recommended referral link; earn $1 once for each new user who starts the bot through it\n\n` +
+      `/daily — check today's reward (${formatCents(config.dailyRewardCents)})\n` +
+      `/dailyref — get your referral link (${formatCents(config.dailyReferralStartBonusCents)} per new user)\n\n` +
       `*Drops:*\n` +
-      `/claim — claim drops once per 24 hours\n/status — view drop status\n/ref — get a drop referral link\n\n` +
+      `/claim — claim up to ${config.claimLimitPerWindow} drop(s) every ${config.claimWindowHours}h\n` +
+      `/status — view drop status\n` +
+      `/ref — get a drop referral link\n\n` +
       `Admins can upload a .txt or .csv file with one drop per line.`,
-      { ...MD, reply_markup: botKeyboard() },
+      { ...MD, reply_markup: buildBotKeyboard(config) },
     );
   });
   bot.catch((error) => console.error("[telegram] free-credit bot error:", error.error));
@@ -835,16 +1143,20 @@ export function createTelegramBot() {
 export function startTelegramBot() {
   const bot = createTelegramBot();
   if (!bot) return null;
-  bot.api.setMyCommands([
-    { command: "start", description: "Open the AnonymousRoad.cc Drops menu" },
-    { command: "daily", description: "Check today's automatic AnonymousRoad.cc reward" },
-    { command: "dailyref", description: "Earn $1 for each new user who starts the bot" },
-    { command: "link", description: "Link your account with a code from website Profile" },
-    { command: "claim", description: "Claim drops" },
-    { command: "status", description: "View credit status" },
-    { command: "ref", description: "Get a referral link" },
-    { command: "help", description: "Show bot help" },
-  ]).catch((error) => console.error("[telegram] command menu setup failed:", error?.message ?? error));
+  void getTelegramDropsConfig()
+    .then((config) =>
+      bot.api.setMyCommands([
+        { command: "start", description: `Open the ${config.brandName} Drops menu` },
+        { command: "daily", description: `Check today's automatic ${config.brandName} reward` },
+        { command: "dailyref", description: `Earn ${formatCents(config.dailyReferralStartBonusCents)} per referral` },
+        { command: "link", description: "Link your account with a code from website Profile" },
+        { command: "claim", description: "Claim drops" },
+        { command: "status", description: "View credit status" },
+        { command: "ref", description: "Get a referral link" },
+        { command: "help", description: "Show bot help" },
+      ]),
+    )
+    .catch((error) => console.error("[telegram] command menu setup failed:", error?.message ?? error));
   bot.start({
     onStart: () => log("Telegram free-credit bot started (long polling)", "telegram"),
   }).catch((error) => {

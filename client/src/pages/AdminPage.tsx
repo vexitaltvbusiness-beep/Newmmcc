@@ -1,5 +1,6 @@
  import { useAuth } from "@/hooks/use-auth";
 import { useProducts } from "@/hooks/use-products";
+import { FoxyCardsLogo } from "@/components/FoxyCardsLogo";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,15 +14,17 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Loader2, Plus, Trash2, Pencil, X, Users, DollarSign, ShoppingBag, Receipt, ShieldX, Menu, ChevronRight, ChevronDown, Link2, Star, Package, Wallet, Pin, Gift, Tag, Copy, Check, Upload, ImageIcon, LayoutDashboard, CreditCard, MessageSquare, Settings, BadgeCheck, Code2, Megaphone } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
-import { SiBitcoin, SiCashapp } from "react-icons/si";
+import { SiBitcoin, SiCashapp } from "@/components/BrandIcons";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@shared/routes";
 import { useLocation } from "wouter";
 import { useState, useEffect } from "react";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate, formatDateTime } from "@/lib/date-utils";
+import { TelegramDropsStudio } from "@/components/admin/TelegramDropsStudio";
+import { getSafeHref, getSafeImageSrc } from "@/lib/safeUrl";
 
 const adminSections = [
   { id: "dashboard", label: "Dashboard", Icon: LayoutDashboard },
@@ -68,16 +71,8 @@ export default function AdminPage() {
 
   return (
     <div className="relative flex h-screen overflow-hidden bg-[#080808]">
-      {/* ── Background video ── */}
-      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
-        <video
-          src="/assets/aistudio/From_Klickpin.com-_Smart_tiny_apartment_decor_that_turn_ordinary_plans_into_beautiful_ideas_people_want_to_copy_fast_for_your_next_inspiration_boa__1__7c3ee8af.mp4"
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="h-full w-full object-cover"
-        />
+      {/* ── Background backdrop ── */}
+      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-[#080808]" aria-hidden="true">
         <div className="absolute inset-0 bg-black/55" />
       </div>
 
@@ -86,7 +81,7 @@ export default function AdminPage() {
         <div className="border-b border-white/10 px-5 py-5">
           <div>
             <div className="flex items-center gap-2.5">
-              <img src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png" alt="ComicsCC" referrerPolicy="no-referrer" className="h-9 w-auto object-contain" />
+              <FoxyCardsLogo size="sm" variant="dark" />
             </div>
             <p className="mt-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-white/40">Admin console</p>
           </div>
@@ -129,7 +124,7 @@ export default function AdminPage() {
       <div className="relative z-10 flex-1 flex flex-col overflow-hidden min-w-0">
         <header className="hidden h-[68px] shrink-0 items-center justify-between border-b border-white/10 bg-black/40 backdrop-blur-sm px-6 md:flex lg:px-8">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">ComicsCC · Admin</p>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">FoxyCards · Admin</p>
             <p className="mt-0.5 font-display text-sm font-semibold text-white">{activeLabel}</p>
           </div>
           <Button
@@ -148,9 +143,8 @@ export default function AdminPage() {
         <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-[#101010]/85 backdrop-blur-md px-4 py-3 md:hidden">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex items-center gap-2">
-              <img src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png" alt="ComicsCC" referrerPolicy="no-referrer" className="h-8 w-auto object-contain" />
+              <FoxyCardsLogo size="sm" variant="dark" />
               <div>
-                <p className="text-xs font-bold text-white leading-tight">ComicsCC</p>
                 <p className="text-[10px] text-white/45">{activeLabel} · Admin</p>
               </div>
             </div>
@@ -217,7 +211,7 @@ function DashboardSection() {
   const { data: stats, isLoading } = useQuery({
     queryKey: [api.admin.dashboard.path],
     queryFn: async () => {
-      const res = await fetch(api.admin.dashboard.path);
+      const res = await apiFetch(api.admin.dashboard.path);
       if (!res.ok) throw new Error("Failed to fetch stats");
       return res.json();
     }
@@ -565,7 +559,7 @@ function DepositsSection() {
   const { data: deposits, isLoading, refetch } = useQuery({
     queryKey: ["/api/admin/deposits"],
     queryFn: async () => {
-      const res = await fetch("/api/admin/deposits");
+      const res = await apiFetch("/api/admin/deposits");
       if (!res.ok) throw new Error("Failed");
       return res.json();
     },
@@ -845,8 +839,8 @@ function ProductsSection() {
                         <input type="file" accept="image/*" className="absolute inset-0 opacity-0 cursor-pointer w-full" onChange={e => handleProductImageUpload(e, "add")} />
                       </label>
                     </div>
-                    {field.value && (
-                      <img src={field.value} alt="Preview" className="mt-2 h-20 w-20 object-cover rounded border border-white/10" onError={e => (e.currentTarget.style.display = "none")} />
+                    {getSafeImageSrc(field.value, true) && (
+                      <img src={getSafeImageSrc(field.value, true)!} alt="Preview" className="mt-2 h-20 w-20 object-cover rounded border border-white/10" onError={e => (e.currentTarget.style.display = "none")} />
                     )}
                   </FormItem>
                 )} />
@@ -904,8 +898,8 @@ function ProductsSection() {
                         <input type="file" accept="image/*" className="absolute inset-0 opacity-0 cursor-pointer w-full" onChange={e => handleProductImageUpload(e, "edit")} />
                       </label>
                     </div>
-                    {field.value && (
-                      <img src={field.value} alt="Preview" className="mt-2 h-20 w-20 object-cover rounded border border-white/10" onError={e => (e.currentTarget.style.display = "none")} />
+                    {getSafeImageSrc(field.value, true) && (
+                      <img src={getSafeImageSrc(field.value, true)!} alt="Preview" className="mt-2 h-20 w-20 object-cover rounded border border-white/10" onError={e => (e.currentTarget.style.display = "none")} />
                     )}
                   </FormItem>
                 )} />
@@ -1133,7 +1127,7 @@ function VariantStockPanel({ variantId }: { variantId: number }) {
   const { data: items, isLoading } = useQuery({
     queryKey: ["/api/admin/stock", variantId],
     queryFn: async () => {
-      const res = await fetch(`/api/admin/stock/${variantId}`, { credentials: "include" });
+      const res = await apiFetch(`/api/admin/stock/${variantId}`);
       if (!res.ok) throw new Error("Failed to fetch stock");
       return res.json();
     },
@@ -1173,10 +1167,9 @@ function VariantStockPanel({ variantId }: { variantId: number }) {
   const uploadMutation = useMutation({
     mutationFn: async () => {
       if (!licenseFile) throw new Error("Choose a .txt or .csv drop file");
-      const res = await fetch(`/api/admin/stock/license-file?variantId=${variantId}`, {
+      const res = await apiFetch(`/api/admin/stock/license-file?variantId=${variantId}`, {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
-        credentials: "include",
         body: licenseFile,
       });
       const data = await res.json();
@@ -1307,7 +1300,7 @@ function OrdersSection() {
   const { data: orders, isLoading } = useQuery({
     queryKey: ["/api/admin/orders"],
     queryFn: async () => {
-      const res = await fetch("/api/admin/orders");
+      const res = await apiFetch("/api/admin/orders");
       if (!res.ok) throw new Error("Failed to fetch");
       return res.json();
     },
@@ -1723,7 +1716,7 @@ function UsersSection() {
   const { data: users, isLoading } = useQuery({
     queryKey: ['/api/admin/users'],
     queryFn: async () => {
-      const res = await fetch('/api/admin/users');
+      const res = await apiFetch('/api/admin/users');
       if (!res.ok) throw new Error('Failed');
       return res.json();
     },
@@ -1732,7 +1725,7 @@ function UsersSection() {
   const { data: userHistory, isLoading: historyLoading } = useQuery<any>({
     queryKey: ["/api/admin/users", selectedUser?.id, "history"],
     queryFn: async () => {
-      const res = await fetch(`/api/admin/users/${selectedUser.id}/history`, { credentials: "include" });
+      const res = await apiFetch(`/api/admin/users/${selectedUser.id}/history`);
       if (!res.ok) throw new Error("Could not load user history");
       return res.json();
     },
@@ -2781,7 +2774,7 @@ function CashAppSection() {
   const { data: allOrders, isLoading } = useQuery({
     queryKey: ["/api/admin/orders"],
     queryFn: async () => {
-      const res = await fetch("/api/admin/orders");
+      const res = await apiFetch("/api/admin/orders");
       if (!res.ok) throw new Error("Failed to fetch");
       return res.json();
     },
@@ -3088,7 +3081,7 @@ function AdminBasesTab() {
     queryKey: ["/api/admin/card-bases", expandedBase, "cards"],
     queryFn: async () => {
       if (!expandedBase) return [];
-      const res = await fetch(`/api/admin/card-bases/${expandedBase}/cards`, { credentials: "include" });
+      const res = await apiFetch(`/api/admin/card-bases/${expandedBase}/cards`);
       return res.json();
     },
     enabled: !!expandedBase,
@@ -3847,7 +3840,7 @@ function SmtpSection() {
   const { data: smtpData, isLoading } = useQuery({
     queryKey: ["/api/admin/smtp"],
     queryFn: async () => {
-      const res = await fetch("/api/admin/smtp");
+      const res = await apiFetch("/api/admin/smtp");
       if (!res.ok) throw new Error("Failed");
       return res.json();
     },
@@ -3960,7 +3953,7 @@ function SellersSection() {
   const { data: sellers, isLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/seller-applications"],
     queryFn: async () => {
-      const res = await fetch("/api/admin/seller-applications", { credentials: "include" });
+      const res = await apiFetch("/api/admin/seller-applications");
       if (!res.ok) throw new Error("Failed");
       return res.json();
     },
@@ -4219,8 +4212,8 @@ function SupportSection() {
                 <span className="text-xs font-semibold text-white">{ticket.subject}</span>
               </div>
               <p className="text-xs text-white/60 leading-relaxed">{ticket.description}</p>
-              {ticket.imageUrl && (
-                <a href={ticket.imageUrl} target="_blank" rel="noopener noreferrer"
+              {getSafeHref(ticket.imageUrl) && (
+                <a href={getSafeHref(ticket.imageUrl)!} target="_blank" rel="noopener noreferrer"
                   className="text-xs text-primary hover:underline block">View attached image →</a>
               )}
             </div>
@@ -4290,110 +4283,5 @@ function SupportSection() {
 }
 
 function TelegramDropsSection() {
-  const [dropFile, setDropFile] = useState<File | null>(null);
-  const { toast } = useToast();
-  const qc = useQueryClient();
-
-  const { data: inventory, isLoading } = useQuery<{
-    total: number;
-    available: number;
-    claimed: number;
-  }>({
-    queryKey: ["/api/admin/telegram-drops"],
-  });
-
-  const uploadMutation = useMutation({
-    mutationFn: async () => {
-      if (!dropFile) throw new Error("Choose a .txt or .csv file first.");
-      const response = await fetch("/api/admin/telegram-drops", {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        credentials: "include",
-        body: dropFile,
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "Drop upload failed.");
-      return result;
-    },
-    onSuccess: (result) => {
-      toast({
-        title: `Added ${result.addedCount} drop${result.addedCount === 1 ? "" : "s"}`,
-        description: result.skippedCount ? `${result.skippedCount} duplicate drop(s) skipped.` : undefined,
-      });
-      setDropFile(null);
-      qc.invalidateQueries({ queryKey: ["/api/admin/telegram-drops"] });
-    },
-    onError: (error: Error) => toast({
-      title: "Upload failed",
-      description: error.message,
-      variant: "destructive",
-    }),
-  });
-
-  return (
-    <div className="mx-auto w-full max-w-3xl space-y-5">
-      <div>
-        <h2 className="text-xl font-black text-white">Telegram Drops</h2>
-        <p className="mt-1 text-sm text-white/50">Add claimable drops to the Telegram bot’s shared inventory.</p>
-      </div>
-
-      <Card className="border-white/10 bg-[#111]">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-white">
-            <Gift className="h-5 w-5 text-primary" />
-            Drop inventory
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          ) : (
-            <div className="grid grid-cols-3 gap-3">
-              {[
-                ["Available", inventory?.available ?? 0],
-                ["Claimed", inventory?.claimed ?? 0],
-                ["Total", inventory?.total ?? 0],
-              ].map(([label, value]) => (
-                <div key={label} className="rounded-xl border border-white/10 bg-black/30 p-3">
-                  <p className="text-xs text-white/50">{label}</p>
-                  <p className="mt-1 text-xl font-bold text-white">{value}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="border-white/10 bg-[#111]">
-        <CardHeader>
-          <CardTitle className="text-white">Upload drops</CardTitle>
-          <p className="text-sm text-white/50">
-            Upload a TXT or CSV file with one text drop per line. Each drop can be up to 1,000 characters. Duplicates are skipped.
-          </p>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <Input
-            type="file"
-            accept=".txt,.csv,text/plain,text/csv"
-            onChange={(event) => setDropFile(event.target.files?.[0] ?? null)}
-            className="border-white/10 bg-black/30 text-white"
-          />
-          {dropFile && <p className="truncate text-xs text-white/50">{dropFile.name}</p>}
-          <Button
-            disabled={!dropFile || uploadMutation.isPending}
-            onClick={() => uploadMutation.mutate()}
-            className="w-full sm:w-auto"
-          >
-            {uploadMutation.isPending
-              ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              : <Upload className="mr-2 h-4 w-4" />}
-            Upload drops
-          </Button>
-          <p className="text-xs text-white/40">
-            Any text is accepted, including short entries, spaces, and symbols. Maximum 5 MB and 10,000 entries per upload. Payment-card data is rejected.
-          </p>
-        </CardContent>
-      </Card>
-    </div>
-  );
+  return <TelegramDropsStudio />;
 }

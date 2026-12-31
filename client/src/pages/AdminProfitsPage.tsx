@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { apiFetch } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2, CircleDollarSign } from "lucide-react";
 
@@ -18,7 +19,7 @@ export default function AdminProfitsPage() {
   const { data: sellers = [], isLoading, isError } = useQuery<SellerProfit[]>({
     queryKey: ["/api/admin/profits"],
     queryFn: async () => {
-      const response = await fetch("/api/admin/profits", { credentials: "include" });
+      const response = await apiFetch("/api/admin/profits");
       if (!response.ok) throw new Error("Could not load seller profits.");
       return response.json();
     },

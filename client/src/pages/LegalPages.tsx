@@ -1,5 +1,6 @@
 import { Link } from "wouter";
 import { SpiderFooter } from "@/components/auth/AuthChrome";
+import { FoxyCardsLogo } from "@/components/FoxyCardsLogo";
 
 type LegalSection = {
   heading: string;
@@ -25,7 +26,7 @@ const termsSections: LegalSection[] = [
   },
   {
     heading: "Limitation of Liability",
-    content: "To the extent permitted by law, ComicsCC and its suppliers are not liable for damages arising out of the use of, or inability to use, the materials or services on this website.",
+    content: "To the extent permitted by law, FoxyCards and its suppliers are not liable for damages arising out of the use of, or inability to use, the materials or services on this website.",
   },
   {
     heading: "Changes to Terms",
@@ -72,8 +73,8 @@ export function LegalPage({ kind }: { kind: "terms" | "privacy" }) {
   return (
     <main className="spider-legal-page">
       <div className="spider-legal-shell">
-        <Link href="/auth" className="nexus-brand" aria-label="ComicsCC home">
-          <img src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png" alt="ComicsCC" />
+        <Link href="/auth" className="nexus-brand" aria-label="FoxyCards home">
+          <FoxyCardsLogo size="lg" variant="dark" />
         </Link>
         <header className="spider-legal-heading">
           <h1>{title}</h1>

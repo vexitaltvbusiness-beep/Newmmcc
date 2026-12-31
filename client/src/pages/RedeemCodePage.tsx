@@ -43,7 +43,7 @@ export default function RedeemCodePage() {
       <header className="mb-6">
         <span className="gui-counter-blue px-2.5 py-0.5 text-[11px] uppercase tracking-wider">Wallet</span>
         <h1 className="gui-canvas-title mt-2 text-3xl font-bold">Redeem Code</h1>
-        <p className="gui-canvas-subtitle mt-1 text-sm font-medium">Add balance to your ComicsCC account with a balance code.</p>
+        <p className="gui-canvas-subtitle mt-1 text-sm font-medium">Add balance to your FoxyCards account with a balance code.</p>
       </header>
 
       <section className="gui-panel-gold p-5">
@@ -115,7 +115,7 @@ export default function RedeemCodePage() {
       <div className="gui-alert gui-alert-info mt-4">
         <ShieldCheck className="h-5 w-5 shrink-0" />
         <p className="text-xs font-semibold leading-relaxed">
-          Balance codes are issued by ComicsCC admins. Once redeemed, the value is added directly to your account and the code cannot be used again.
+          Balance codes are issued by FoxyCards admins. Once redeemed, the value is added directly to your account and the code cannot be used again.
         </p>
       </div>
     </main>

@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@shared/routes";
 import { useToast } from "@/hooks/use-toast";
+import { apiFetch } from "@/lib/queryClient";
 import { z } from "zod";
 
 export function useGames() {
@@ -9,7 +10,7 @@ export function useGames() {
 
   const playDice = useMutation({
     mutationFn: async (betAmount: number) => {
-      const res = await fetch(api.games.dice.path, {
+      const res = await apiFetch(api.games.dice.path, {
         method: api.games.dice.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ betAmount }),
@@ -31,7 +32,7 @@ export function useGames() {
 
   const playMines = useMutation({
     mutationFn: async (data: { betAmount: number; difficulty: "simple" | "extreme" | "impossible" }) => {
-      const res = await fetch(api.games.mines.path, {
+      const res = await apiFetch(api.games.mines.path, {
         method: api.games.mines.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -55,10 +56,9 @@ export function useGames() {
 
   const playPlinko = useMutation({
     mutationFn: async (betAmount: number) => {
-      const res = await fetch(api.games.plinko.path, {
+      const res = await apiFetch(api.games.plinko.path, {
         method: api.games.plinko.method,
         headers: { "Content-Type": "application/json" },
-        credentials: "include",
         body: JSON.stringify({ betAmount }),
       });
       if (!res.ok) {

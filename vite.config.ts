@@ -23,8 +23,8 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     allowedHosts: true,
-    hmr: process.env.DISABLE_HMR !== "true",
-    watch: process.env.DISABLE_HMR === "true" ? null : {},
+    hmr: false,
+    watch: null,
     fs: {
       strict: true,
       deny: ["**/.*"],

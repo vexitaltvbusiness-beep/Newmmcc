@@ -10,8 +10,9 @@ import {
   Loader2, Copy, Check, Clock, CheckCircle2, XCircle, AlertTriangle,
   RefreshCw, ExternalLink, Send, Minus, Plus, ChevronDown
 } from "lucide-react";
-import { SiBitcoin, SiCashapp } from "react-icons/si";
+import { SiBitcoin, SiCashapp } from "@/components/BrandIcons";
 import { formatDate } from "@/lib/date-utils";
+import { getSafeHref } from "@/lib/safeUrl";
 
 type ManualMethod = "cashapp" | "venmo" | "zelle" | "chime" | "applepay";
 type Method = "crypto" | ManualMethod;
@@ -129,8 +130,13 @@ function DepositRow({ deposit }: { deposit: Deposit }) {
           <p className="text-[11px] font-semibold text-[#617389]">{methodLabel(deposit.type)} · {formatDate(deposit.createdAt)}</p>
         </div>
       </div>
-      {deposit.checkoutUrl && !isCredited && (
-        <a href={deposit.checkoutUrl} target="_blank" rel="noopener noreferrer" className="gui-btn gui-btn-blue ml-2 h-8 w-8 p-0 flex-shrink-0">
+      {getSafeHref(deposit.checkoutUrl, { allowRelative: false }) && !isCredited && (
+        <a
+          href={getSafeHref(deposit.checkoutUrl, { allowRelative: false })!}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="gui-btn gui-btn-blue ml-2 h-8 w-8 p-0 flex-shrink-0"
+        >
           <ExternalLink className="h-3.5 w-3.5" />
         </a>
       )}
@@ -288,8 +294,10 @@ export default function DepositPage() {
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["/api/deposits"] });
-      sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
-      sessionStorage.setItem("lastCryptoPurpose", "deposit");
+      try {
+        sessionStorage.setItem("lastCryptoPaymentId", data.paymentId);
+        sessionStorage.setItem("lastCryptoPurpose", "deposit");
+      } catch {}
       setLocation(`/crypto-payment/${encodeURIComponent(data.paymentId)}`);
     },
     onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -497,14 +505,14 @@ export default function DepositPage() {
       {/* ── Footer ── */}
       <div className="border-t-[3px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] py-5 px-4 text-center space-y-2 mt-8">
         <div className="flex items-center justify-center gap-5 text-xs font-extrabold text-[#232931] tracking-widest uppercase">
-          <a href="https://t.me/+uh_mmVGlIZFjM2Ux" target="_blank" rel="noopener noreferrer" aria-label="Join ComicsCC on Telegram" data-testid="deposit-telegram-link"
+          <a href="https://t.me/+uh_mmVGlIZFjM2Ux" target="_blank" rel="noopener noreferrer" aria-label="Join FoxyCards on Telegram" data-testid="deposit-telegram-link"
             className="flex items-center justify-center h-7 w-7 rounded-full border-2 border-[#232931] bg-[#2ca6ea] shadow-[0_2px_0_#232931]">
             <Send className="h-3.5 w-3.5 text-white fill-white" />
           </a>
           <span>TOS</span>
           <span>FAQs</span>
         </div>
-        <p className="text-xs font-bold text-[#232931]/80">© 2026 ComicsCC. All rights reserved</p>
+        <p className="text-xs font-bold text-[#232931]/80">© 2026 FoxyCards. All rights reserved</p>
       </div>
     </div>
   );

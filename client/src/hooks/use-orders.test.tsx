@@ -126,7 +126,10 @@ describe("Order management hooks (useOrders, useOrder, useCreateOrder)", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(fetchMock).toHaveBeenCalledWith(api.orders.list.path);
+      expect(fetchMock).toHaveBeenCalledWith(api.orders.list.path, {
+        credentials: "include",
+        headers: {},
+      });
       expect(result.current.data).toHaveLength(2);
       expect(result.current.data?.[0]).toMatchObject({
         id: 101,
@@ -170,7 +173,10 @@ describe("Order management hooks (useOrders, useOrder, useCreateOrder)", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(fetchMock).toHaveBeenCalledWith("/api/orders/101");
+      expect(fetchMock).toHaveBeenCalledWith("/api/orders/101", {
+        credentials: "include",
+        headers: {},
+      });
       expect(result.current.data).toMatchObject({
         id: 101,
         deliveryContent: "KEY-AAA-111",
@@ -269,6 +275,7 @@ describe("Order management hooks (useOrders, useOrder, useCreateOrder)", () => {
 
       expect(fetchMock).toHaveBeenCalledWith(api.orders.create.path, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: orderItems,

@@ -4,6 +4,7 @@ import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { CaptchaChallenge, useCaptcha } from "@/components/auth/CaptchaChallenge";
+import { FoxyCardsLogo } from "@/components/FoxyCardsLogo";
 
 const comicInputClass =
   "block h-11 w-full rounded-none border-[2.5px] border-black bg-[#efefef] px-3.5 text-sm font-semibold text-black placeholder:font-medium placeholder:text-neutral-500 transition-colors focus:border-[#0096d6] focus:bg-white focus:shadow-[3px_3px_0_#000] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60";
@@ -393,15 +394,10 @@ export default function AuthPage() {
         <div className="mb-4 flex justify-center">
           <Link
             href="/auth"
-            aria-label="ComicsCC home"
+            aria-label="FoxyCards home"
             className="inline-block focus:outline-none focus-visible:ring-2 focus-visible:ring-black"
           >
-            <img
-              src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png"
-              alt="ComicsCC"
-              referrerPolicy="no-referrer"
-              className="mx-auto h-28 w-auto max-w-[300px] object-contain sm:h-32"
-            />
+            <FoxyCardsLogo size="lg" variant="dark" />
           </Link>
         </div>
 

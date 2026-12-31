@@ -1,11 +1,11 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 
 export function useVerification(enabled = true) {
   const { data: verification, isLoading } = useQuery({
     queryKey: ["/api/verification/me"],
     queryFn: async () => {
-      const res = await fetch("/api/verification/me");
+      const res = await apiFetch("/api/verification/me");
       if (!res.ok) return null;
       return res.json();
     },

@@ -116,7 +116,7 @@ function Footer() {
       <div className="flex items-center justify-center gap-5 text-xs font-extrabold text-[#232931] tracking-widest uppercase">
         <a
           href="https://t.me/+uh_mmVGlIZFjM2Ux"
-          aria-label="Join ComicsCC on Telegram"
+          aria-label="Join FoxyCards on Telegram"
           data-testid="support-telegram-link"
           target="_blank"
           rel="noopener noreferrer"
@@ -127,7 +127,7 @@ function Footer() {
         <span>TOS</span>
         <span>FAQs</span>
       </div>
-      <p className="text-xs font-bold text-[#232931]/80">© 2026 ComicsCC. All rights reserved</p>
+      <p className="text-xs font-bold text-[#232931]/80">© 2026 FoxyCards. All rights reserved</p>
     </div>
   );
 }

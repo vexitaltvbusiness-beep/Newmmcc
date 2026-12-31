@@ -10,7 +10,10 @@ export const DAILY_REFERRAL_START_BONUS_CENTS = 100;
 export async function payPendingDailyReferralStartBonuses(
   referrerChatId: string,
   database: Pick<Pool, "connect"> = pool,
+  bonusCents: number = DAILY_REFERRAL_START_BONUS_CENTS,
 ) {
+  const payoutCents = Math.max(0, Math.floor(Number(bonusCents) || 0));
+  if (payoutCents <= 0) return 0;
   const client = await database.connect();
   let paidCount = 0;
 
@@ -41,18 +44,22 @@ export async function payPendingDailyReferralStartBonuses(
          VALUES ($1, $2, $3)
          ON CONFLICT (referral_id) DO NOTHING
          RETURNING id`,
-        [referral.referral_id, referral.referrer_user_id, DAILY_REFERRAL_START_BONUS_CENTS],
+        [referral.referral_id, referral.referrer_user_id, payoutCents],
       );
       if (payout.rowCount === 0) continue;
 
       await client.query(
         "UPDATE users SET balance = balance + $1 WHERE id = $2",
-        [DAILY_REFERRAL_START_BONUS_CENTS, referral.referrer_user_id],
+        [payoutCents, referral.referrer_user_id],
       );
       await client.query(
         `INSERT INTO transactions (user_id, amount, type, description)
-         VALUES ($1, $2, 'daily_referral_reward', 'One-time $1 reward for a new Telegram referral')`,
-        [referral.referrer_user_id, DAILY_REFERRAL_START_BONUS_CENTS],
+         VALUES ($1, $2, 'daily_referral_reward', $3)`,
+        [
+          referral.referrer_user_id,
+          payoutCents,
+          `One-time $${(payoutCents / 100).toFixed(2)} reward for a new Telegram referral`,
+        ],
       );
       paidCount++;
     }

@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
-import { queryClient } from "@/lib/queryClient";
+import { apiFetch, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
+import { safeSessionGet, safeSessionRemove } from "@/lib/safeStorage";
 import {
   applyEarnedPointsToBalance,
   calculateShopRewardPoints,
@@ -14,23 +15,23 @@ export function useForebitPolling() {
   useEffect(() => {
     if (!user) return;
 
-    const lastPaymentId = sessionStorage.getItem("lastCryptoPaymentId");
+    const lastPaymentId = safeSessionGet("lastCryptoPaymentId");
     if (!lastPaymentId) return;
 
-    const lastPurpose = sessionStorage.getItem("lastCryptoPurpose") || "deposit";
-    const lastOrderId = sessionStorage.getItem("lastCryptoOrderId");
+    const lastPurpose = safeSessionGet("lastCryptoPurpose") || "deposit";
+    const lastOrderId = safeSessionGet("lastCryptoOrderId");
 
     function clearSession() {
-      sessionStorage.removeItem("lastCryptoPaymentId");
-      sessionStorage.removeItem("lastCryptoPurpose");
-      sessionStorage.removeItem("lastCryptoOrderId");
+      safeSessionRemove("lastCryptoPaymentId");
+      safeSessionRemove("lastCryptoPurpose");
+      safeSessionRemove("lastCryptoOrderId");
     }
 
     let attempts = 0;
     const pollInterval = setInterval(async () => {
       attempts++;
       try {
-        const res = await fetch(`/api/payments/crypto/${lastPaymentId}/status`);
+        const res = await apiFetch(`/api/payments/crypto/${lastPaymentId}/status`);
         if (res.ok) {
           const data = await res.json();
           if (data.status === "completed") {

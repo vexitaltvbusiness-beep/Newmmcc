@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { Link } from "wouter";
-import { GameRewardsBar, useGameTokens } from "@/components/GameRewardsBar";
+import { GameRewardsBar, useCasinoChips, useGameTokens } from "@/components/GameRewardsBar";
 
 type Suit = "♠" | "♥" | "♦" | "♣";
 
@@ -187,11 +187,9 @@ function describePreflopHand(holeCards: PokerCard[]): string {
 }
 
 export default function TexasHoldemPage() {
-  const {
-    tokens: playerTokens,
-    setTokens: setPlayerTokens,
-    isLoading: tokensLoading,
-  } = useGameTokens(0);
+  const { tokens: rewardTokens } = useGameTokens(0);
+  const { chips: playerTokens, setChips: setPlayerTokens } = useCasinoChips(1000);
+  const tokensLoading = false;
   const [aiTokens, setAiTokens] = useState<number>(1000);
   const [pot, setPot] = useState<number>(0);
   const [currentBet, setCurrentBet] = useState<number>(0);
@@ -265,15 +263,6 @@ export default function TexasHoldemPage() {
   );
 
   useEffect(() => {
-    const id = "playfair-display-font";
-    if (!document.getElementById(id)) {
-      const link = document.createElement("link");
-      link.id = id;
-      link.rel = "stylesheet";
-      link.href =
-        "https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;1,700&display=swap";
-      document.head.appendChild(link);
-    }
     return () => clearPendingTimer();
   }, [clearPendingTimer]);
 
@@ -579,7 +568,7 @@ export default function TexasHoldemPage() {
 
   const handleRestartGame = () => {
     if (playerTokens <= 0) {
-      startNewHand(500, 1000);
+      startNewHand(1000, 1000);
     } else {
       startNewHand(playerTokens, 1000);
     }
@@ -599,27 +588,18 @@ export default function TexasHoldemPage() {
   const isBankruptState = phase === "showdown" && (playerTokens <= 0 || aiTokens <= 0);
 
   return (
-    <div
-      className="min-h-[calc(100vh-54px)] flex flex-col justify-between p-2 sm:p-4 overflow-x-hidden pb-28"
-      style={{
-        background: "#0f172a",
-        color: "#f8fafc",
-      }}
-    >
+    <div className="mx-auto flex min-h-[calc(100vh-62px)] w-full max-w-6xl flex-col justify-between px-4 pt-6 pb-28 sm:px-6 overflow-x-hidden">
       <style>{`
-        .casino-title {
-          font-family: 'Black Takora', 'Playfair Display', serif;
-          text-shadow: 0 2px 4px rgba(0,0,0,0.8);
-        }
         .poker-table {
-          background: radial-gradient(ellipse at center, #14532d 0%, #064e3b 100%);
-          box-shadow: inset 0 0 50px rgba(0,0,0,0.8), 0 10px 30px rgba(0,0,0,0.5);
-          border: 8px solid #451a03;
+          background: radial-gradient(ellipse at center, #259656 0%, #177245 100%);
+          box-shadow: inset 0 0 40px rgba(0,0,0,0.45), 0 6px 0 #232931;
+          border: 6px solid #232931;
+          outline: 5px solid #f7be2b;
           border-radius: 999px;
         }
         @media (max-width: 768px) {
           .poker-table {
-            border-radius: 40px;
+            border-radius: 32px;
           }
         }
         .card-enter {
@@ -637,8 +617,9 @@ export default function TexasHoldemPage() {
           width: 4rem;
           height: 5.6rem;
           flex-shrink: 0;
-          border-radius: 0.5rem;
-          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
+          border-radius: 0.75rem;
+          border: 2.5px solid #232931;
+          box-shadow: 0 3px 0 #232931;
           background-color: white;
           position: relative;
           user-select: none;
@@ -650,9 +631,9 @@ export default function TexasHoldemPage() {
           }
         }
         .card-hidden {
-          background: #1e293b;
-          border: 2px solid #475569;
-          background-image: repeating-linear-gradient(45deg, transparent, transparent 10px, rgba(255,255,255,0.05) 10px, rgba(255,255,255,0.05) 20px);
+          background: linear-gradient(180deg, #60c6ff 0%, #2ca6ea 100%);
+          border: 2.5px solid #232931;
+          background-image: repeating-linear-gradient(45deg, transparent, transparent 8px, rgba(255,255,255,0.22) 8px, rgba(255,255,255,0.22) 16px);
           display: flex;
           align-items: center;
           justify-content: center;
@@ -661,29 +642,27 @@ export default function TexasHoldemPage() {
           width: 24px;
           height: 24px;
           border-radius: 50%;
-          border: 2px dashed #fbbf24;
-          background: #d97706;
+          border: 2.5px solid #232931;
+          background: linear-gradient(180deg, #ff7e52 0%, #f05d30 100%);
           display: inline-block;
-          box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+          box-shadow: 0 2px 0 #232931;
         }
       `}</style>
 
       {/* Quick Game Switcher & Header */}
-      <header className="text-center mb-4 sm:mb-6 pt-2 flex flex-col items-center gap-3">
+      <header className="text-center mb-5 flex flex-col items-center gap-4">
         <GameRewardsBar
           activeGame="texas-holdem"
-          tokens={playerTokens}
-          onTokensUpdate={setPlayerTokens}
+          tokens={rewardTokens}
           defaultExpanded={true}
         />
 
-        <h1 className="casino-title text-3xl sm:text-4xl text-yellow-500 font-bold">
-          ComicsCC
-          <br />
-          <span className="text-xl sm:text-2xl text-yellow-400 italic font-normal tracking-wider">
+        <div>
+          <span className="gui-counter-blue px-2.5 py-0.5 text-[11px] uppercase tracking-wider">FoxyCards Casino</span>
+          <h1 className="gui-canvas-title mt-1.5 text-3xl sm:text-4xl font-bold">
             Texas Hold&apos;em
-          </span>
-        </h1>
+          </h1>
+        </div>
       </header>
 
       {/* Main Game Area */}
@@ -692,15 +671,15 @@ export default function TexasHoldemPage() {
         <div className="poker-table w-full max-w-4xl min-h-[480px] flex flex-col justify-between relative p-6 sm:p-10 mb-6">
           {/* AI Opponent Area (Top) */}
           <div className="flex flex-col items-center gap-2 -mt-4 z-10">
-            <div className="bg-black/60 px-4 py-1.5 rounded-full border border-white/10 flex items-center gap-3 backdrop-blur-sm">
-              <div className="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center font-bold text-slate-300 shadow-inner">
+            <div className="gui-panel px-4 py-1.5 rounded-full flex items-center gap-3">
+              <div className="gui-badge-coin gui-badge-coin-orange w-8 h-8 font-display text-xs font-bold">
                 AI
               </div>
-              <div className="flex flex-col">
-                <span className="text-xs text-slate-400 font-semibold uppercase">Opponent</span>
-                <span className="text-yellow-400 font-bold text-sm">
+              <div className="flex flex-col text-left">
+                <span className="text-[11px] text-[#5c6672] font-bold uppercase">Opponent</span>
+                <span className="font-display text-[#232931] font-bold text-sm">
                   💰{" "}
-                  <span id="ai-tokens" data-testid="text-ai-tokens">
+                  <span id="ai-tokens" data-testid="text-ai-tokens" className="font-mono">
                     {aiTokens}
                   </span>
                 </span>
@@ -712,7 +691,7 @@ export default function TexasHoldemPage() {
                 revealAiHand ? (
                   <div
                     key={`ai-card-${idx}-${card.suit}-${card.rank}`}
-                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2 border border-slate-200"
+                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2"
                     style={{ animationDelay: `${idx * 100}ms` }}
                     data-testid={`ai-card-${idx}`}
                   >
@@ -739,7 +718,7 @@ export default function TexasHoldemPage() {
                     style={{ animationDelay: `${idx * 100}ms` }}
                     data-testid={`ai-card-hidden-${idx}`}
                   >
-                    <div className="text-slate-500 font-serif font-bold text-xl opacity-50">AR</div>
+                    <div className="font-display font-bold text-xl text-white drop-shadow-[0_2px_0_#232931]">FC</div>
                   </div>
                 ),
               )}
@@ -748,7 +727,7 @@ export default function TexasHoldemPage() {
             <div
               id="ai-action-text"
               data-testid="text-ai-action"
-              className="h-6 text-sm font-bold text-blue-300 drop-shadow-md"
+              className="h-6 font-display text-sm font-bold text-[#ffdc66] drop-shadow-[0_1.5px_0_#232931]"
             >
               {aiActionText}
             </div>
@@ -757,15 +736,15 @@ export default function TexasHoldemPage() {
           {/* Community Cards & Pot (Center) */}
           <div className="flex flex-col items-center gap-4 my-4 z-10">
             <div className="flex flex-col items-center">
-              <span className="text-xs text-green-300/70 font-bold uppercase tracking-[0.2em] mb-1">
+              <span className="font-display text-xs text-white font-bold uppercase tracking-[0.2em] mb-1 drop-shadow-[0_1.5px_0_#232931]">
                 Total Pot
               </span>
-              <div className="bg-black/70 px-6 py-2 rounded-full border-2 border-yellow-600/50 flex items-center gap-2 shadow-[0_0_15px_rgba(202,138,4,0.3)]">
+              <div className="gui-panel-gold px-6 py-2 rounded-full flex items-center gap-2">
                 <div className="chip" />
                 <span
                   id="pot-display"
                   data-testid="text-pot-display"
-                  className="text-yellow-500 font-bold text-xl sm:text-2xl"
+                  className="font-display text-[#232931] font-bold text-xl sm:text-2xl tabular-nums"
                 >
                   {pot}
                 </span>
@@ -774,7 +753,7 @@ export default function TexasHoldemPage() {
 
             <div
               id="community-cards"
-              className="flex gap-1 sm:gap-2 justify-center h-24 sm:h-28 items-center"
+              className="flex gap-1.5 sm:gap-2 justify-center h-24 sm:h-28 items-center"
             >
               {[0, 1, 2, 3, 4].map((slotIdx) => {
                 const card = communityCards[slotIdx];
@@ -782,7 +761,7 @@ export default function TexasHoldemPage() {
                   return (
                     <div
                       key={`comm-empty-${slotIdx}`}
-                      className="playing-card border-2 border-dashed border-white/20 bg-transparent shadow-none"
+                      className="playing-card border-[2.5px] border-dashed border-white/45 bg-black/10 shadow-none"
                       data-testid={`community-slot-empty-${slotIdx}`}
                     />
                   );
@@ -790,7 +769,7 @@ export default function TexasHoldemPage() {
                 return (
                   <div
                     key={`comm-${slotIdx}-${card.suit}-${card.rank}`}
-                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2 border border-slate-200"
+                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2"
                     style={{ animationDelay: `${slotIdx * 80}ms` }}
                     data-testid={`community-card-${slotIdx}`}
                   >
@@ -817,7 +796,7 @@ export default function TexasHoldemPage() {
             <div
               id="game-message"
               data-testid="text-holdem-message"
-              className="min-h-8 text-center text-lg sm:text-xl font-bold text-white drop-shadow-[0_2px_2px_rgba(0,0,0,1)] transition-all duration-300"
+              className="min-h-8 text-center font-display text-lg sm:text-xl font-bold text-white drop-shadow-[0_2px_0_#232931] transition-all duration-300"
             >
               {gameMessage}
             </div>
@@ -828,14 +807,14 @@ export default function TexasHoldemPage() {
             <div id="player-hand" className="flex gap-2 justify-center h-24 sm:h-28 items-center">
               {playerHand.length === 0 ? (
                 <>
-                  <div className="playing-card border-2 border-dashed border-white/20 bg-transparent shadow-none" />
-                  <div className="playing-card border-2 border-dashed border-white/20 bg-transparent shadow-none" />
+                  <div className="playing-card border-[2.5px] border-dashed border-white/45 bg-black/10 shadow-none" />
+                  <div className="playing-card border-[2.5px] border-dashed border-white/45 bg-black/10 shadow-none" />
                 </>
               ) : (
                 playerHand.map((card, idx) => (
                   <div
                     key={`player-card-${idx}-${card.suit}-${card.rank}`}
-                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2 border border-slate-200"
+                    className="card-enter playing-card flex flex-col justify-between p-1 sm:p-2"
                     style={{ animationDelay: `${idx * 100}ms` }}
                     data-testid={`holdem-player-card-${idx}`}
                   >
@@ -859,36 +838,33 @@ export default function TexasHoldemPage() {
               )}
             </div>
 
-            <div className="bg-black/60 px-4 py-1.5 rounded-full border border-white/10 flex items-center gap-3 backdrop-blur-sm mt-2">
+            <div className="gui-panel px-4 py-1.5 rounded-full flex items-center gap-3 mt-2">
               <div className="flex flex-col text-right">
-                <span className="text-xs text-slate-400 font-semibold uppercase">You</span>
-                <span className="text-yellow-400 font-bold text-sm">
+                <span className="text-[11px] text-[#5c6672] font-bold uppercase">You</span>
+                <span className="font-display text-[#232931] font-bold text-sm">
                   💰{" "}
-                  <span id="player-tokens" data-testid="text-player-tokens">
+                  <span id="player-tokens" data-testid="text-player-tokens" className="font-mono">
                     {playerTokens}
                   </span>
                 </span>
               </div>
-              <div className="w-8 h-8 bg-blue-800 rounded-full flex items-center justify-center font-bold text-white shadow-inner">
+              <div className="gui-badge-coin w-8 h-8 font-display text-xs font-bold">
                 P1
               </div>
             </div>
           </div>
-
-          {/* Table Edge Overlay */}
-          <div className="absolute inset-0 rounded-full pointer-events-none shadow-[inset_0_0_80px_rgba(0,0,0,0.6)] hidden lg:block" />
         </div>
 
         {/* Controls Bar */}
-        <div className="fixed bottom-0 left-0 w-full bg-slate-900/95 backdrop-blur-md border-t border-slate-700 p-4 shadow-[0_-10px_30px_rgba(0,0,0,0.5)] z-40">
-          <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="fixed bottom-0 left-0 w-full bg-white border-t-[3px] border-[#232931] px-4 py-3 shadow-[0_-4px_0_rgba(35,41,49,0.2)] z-40">
+          <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
             {/* Hand Info */}
-            <div className="text-slate-400 text-xs sm:text-sm font-semibold">
+            <div className="text-[#5c6672] text-xs sm:text-sm font-bold">
               Current Hand:{" "}
               <span
                 id="current-hand-eval"
                 data-testid="text-current-hand-eval"
-                className="text-white"
+                className="gui-counter-blue ml-1 text-xs"
               >
                 {currentHandEvaluationText}
               </span>
@@ -898,7 +874,7 @@ export default function TexasHoldemPage() {
             {phase !== "showdown" && (
               <div
                 id="controls-betting"
-                className="flex-1 flex justify-center gap-2 sm:gap-4 w-full"
+                className="flex-1 flex justify-center gap-2 sm:gap-3 w-full"
               >
                 <button
                   id="btn-fold"
@@ -906,7 +882,7 @@ export default function TexasHoldemPage() {
                   data-testid="btn-holdem-fold"
                   disabled={!isPlayerTurn}
                   onClick={handleFold}
-                  className="flex-1 max-w-[100px] bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white font-bold py-2 sm:py-3 px-2 sm:px-4 rounded-lg shadow-lg border border-slate-500 transition-colors uppercase text-xs sm:text-sm"
+                  className="gui-btn gui-btn-white flex-1 max-w-[100px] h-11 px-3 text-xs sm:text-sm uppercase"
                 >
                   Fold
                 </button>
@@ -916,7 +892,7 @@ export default function TexasHoldemPage() {
                   data-testid="btn-holdem-check-call"
                   disabled={!isPlayerTurn}
                   onClick={handleCheckCall}
-                  className="flex-1 max-w-[120px] bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-2 sm:py-3 px-2 sm:px-4 rounded-lg shadow-lg border border-blue-400 transition-colors uppercase text-xs sm:text-sm"
+                  className="gui-btn gui-btn-blue flex-1 max-w-[130px] h-11 px-3 text-xs sm:text-sm uppercase"
                 >
                   {checkCallLabel}
                 </button>
@@ -930,7 +906,7 @@ export default function TexasHoldemPage() {
                     min={10}
                     step={10}
                     onChange={(e) => setRaiseInput(e.target.value)}
-                    className="w-full bg-slate-950 border border-yellow-600 rounded-lg py-2 px-2 text-white font-bold text-center h-full"
+                    className="gui-input w-full h-11 px-2 font-bold text-center"
                   />
                   <button
                     id="btn-raise"
@@ -938,7 +914,7 @@ export default function TexasHoldemPage() {
                     data-testid="btn-holdem-raise"
                     disabled={!isPlayerTurn || playerTokens <= toCallAmount}
                     onClick={handleRaise}
-                    className="bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-slate-900 font-bold py-2 sm:py-3 px-2 sm:px-4 rounded-lg shadow-[0_0_10px_rgba(202,138,4,0.4)] transition-colors uppercase text-xs sm:text-sm h-full"
+                    className="gui-btn gui-btn-orange h-11 px-4 text-xs sm:text-sm uppercase"
                   >
                     Raise
                   </button>
@@ -954,7 +930,7 @@ export default function TexasHoldemPage() {
                   type="button"
                   data-testid="btn-holdem-next-hand"
                   onClick={handleNextHand}
-                  className="w-full sm:w-auto bg-green-600 hover:bg-green-500 text-white font-bold py-3 px-8 rounded-lg shadow-[0_0_15px_rgba(22,163,7,0.4)] transition-transform transform hover:scale-105 uppercase tracking-wide"
+                  className="gui-btn gui-btn-orange w-full sm:w-auto h-11 px-8 text-sm uppercase tracking-wide"
                 >
                   Deal Next Hand
                 </button>
@@ -966,17 +942,26 @@ export default function TexasHoldemPage() {
               <div id="controls-restart" className="w-full sm:w-auto flex flex-wrap justify-center gap-2">
                 {playerTokens <= 0 ? (
                   <>
+                    <button
+                      id="btn-reload-chips"
+                      type="button"
+                      data-testid="btn-holdem-reload-chips"
+                      onClick={handleRestartGame}
+                      className="gui-btn gui-btn-orange h-10 px-5 uppercase tracking-wide text-xs sm:text-sm"
+                    >
+                      🪙 Reload 1,000 Chips
+                    </button>
                     <Link
                       href="/games/rewards#buy-tokens"
                       data-testid="btn-holdem-buy-tokens"
-                      className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold py-2.5 px-5 rounded-lg shadow-lg uppercase tracking-wide text-xs sm:text-sm"
+                      className="gui-btn gui-btn-yellow h-10 px-5 uppercase tracking-wide text-xs sm:text-sm"
                     >
-                      🪙 Buy Tokens
+                      🎟️ Buy Reward Points
                     </Link>
                     <Link
                       href="/cards"
                       data-testid="btn-holdem-buy-cards"
-                      className="bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold py-2.5 px-5 rounded-lg shadow-lg uppercase tracking-wide text-xs sm:text-sm"
+                      className="gui-btn gui-btn-blue h-10 px-5 uppercase tracking-wide text-xs sm:text-sm"
                     >
                       💳 Buy Cards (+1,000 Pts)
                     </Link>
@@ -987,9 +972,9 @@ export default function TexasHoldemPage() {
                     type="button"
                     data-testid="btn-holdem-restart"
                     onClick={handleRestartGame}
-                    className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 px-8 rounded-lg shadow-lg transition-transform transform hover:scale-105 uppercase tracking-wide"
+                    className="gui-btn gui-btn-yellow w-full sm:w-auto h-11 px-7 text-sm uppercase tracking-wide"
                   >
-                    New AI Opponent (Keep Tokens)
+                    New AI Opponent (Keep Chips)
                   </button>
                 )}
               </div>

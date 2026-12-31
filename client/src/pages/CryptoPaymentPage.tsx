@@ -4,6 +4,7 @@ import { useRoute } from "wouter";
 import QRCode from "qrcode";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { applyEarnedPointsToBalance } from "@/components/GameRewardsBar";
+import { apiFetch } from "@/lib/queryClient";
 
 type PaymentDetails = {
   paymentId: string;
@@ -20,7 +21,7 @@ type PaymentDetails = {
 };
 
 async function loadJson(url: string) {
-  const response = await fetch(url);
+  const response = await apiFetch(url);
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || "Unable to load payment details.");
   return body;

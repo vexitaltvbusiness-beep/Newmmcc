@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { Link, useLocation } from "wouter";
-import { GameRewardsBar, useGameTokens } from "@/components/GameRewardsBar";
+import { GameRewardsBar, useCasinoChips, useGameTokens } from "@/components/GameRewardsBar";
 
 interface PlayingCard {
   suit: "♥" | "♦" | "♠" | "♣";
@@ -50,7 +50,8 @@ function createShuffledDeck(): PlayingCard[] {
 
 export default function GamesPage() {
   const [location] = useLocation();
-  const { tokens: balance, setTokens: setBalance } = useGameTokens(0);
+  const { tokens: rewardTokens } = useGameTokens(0);
+  const { chips: balance, setChips: setBalance } = useCasinoChips(1000);
   const [wagerInput, setWagerInput] = useState<string>("10");
   const [currentWager, setCurrentWager] = useState<number>(10);
   const [deck, setDeck] = useState<PlayingCard[]>(() => createShuffledDeck());
@@ -61,19 +62,6 @@ export default function GamesPage() {
     text: "Place your wager to begin!",
     type: "normal",
   });
-
-  useEffect(() => {
-    // Ensure Playfair Display font is loaded if not already present
-    const id = "playfair-display-font";
-    if (!document.getElementById(id)) {
-      const link = document.createElement("link");
-      link.id = id;
-      link.rel = "stylesheet";
-      link.href =
-        "https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;1,700&display=swap";
-      document.head.appendChild(link);
-    }
-  }, []);
 
   const drawFromDeck = useCallback(
     (currentDeck: PlayingCard[]): { drawn: PlayingCard; remaining: PlayingCard[] } => {
@@ -143,33 +131,23 @@ export default function GamesPage() {
   };
 
   const handleBankruptRescue = () => {
-    setBalance((prev) => prev + 50);
+    setBalance(1000);
     setWagerInput("10");
-    setMessage({ text: "Bankrupt rescue! 50 tokens added.", type: "win" });
+    setMessage({ text: "Practice chips reloaded! +1,000 table chips.", type: "win" });
   };
 
   const messageClassName =
     message.type === "win"
-      ? "text-2xl font-bold text-yellow-400 drop-shadow-md"
+      ? "font-display text-xl sm:text-2xl font-bold text-[#15803d]"
       : message.type === "lose"
-        ? "text-2xl font-bold text-red-400 drop-shadow-md"
+        ? "font-display text-xl sm:text-2xl font-bold text-[#f05d30]"
         : message.type === "tie"
-          ? "text-2xl font-bold text-blue-300 drop-shadow-md"
-          : "text-lg font-semibold text-slate-300";
+          ? "font-display text-xl sm:text-2xl font-bold text-[#177db8]"
+          : "font-display text-base sm:text-lg font-bold text-[#232931]";
 
   return (
-    <div
-      className="min-h-[calc(100vh-54px)] flex flex-col items-center justify-center p-4 gap-4"
-      style={{
-        background: "radial-gradient(circle at center, #1a472a 0%, #0a1f12 100%)",
-        color: "#f1f5f9",
-      }}
-    >
+    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
       <style>{`
-        .casino-title {
-          font-family: 'Playfair Display', serif;
-          text-shadow: 0 2px 4px rgba(0,0,0,0.5);
-        }
         .card-enter {
           animation: hiLowSlideIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
           opacity: 0;
@@ -185,25 +163,23 @@ export default function GamesPage() {
 
       <GameRewardsBar
         activeGame={location === "/games/rewards" ? "rewards" : "hi-or-low"}
-        tokens={balance}
-        onTokensUpdate={setBalance}
+        tokens={rewardTokens}
         defaultExpanded={true}
       />
 
-      <div className="max-w-md w-full bg-slate-900/80 backdrop-blur-sm border border-yellow-600/30 rounded-2xl overflow-hidden shadow-[0_0_40px_rgba(0,0,0,0.5)]">
+      <div className="gui-panel mx-auto max-w-lg w-full overflow-hidden">
         {/* Header */}
-        <div className="bg-gradient-to-b from-slate-800 to-slate-900 p-6 text-center border-b border-yellow-600/30">
-          <h1 className="casino-title text-3xl text-yellow-500 font-bold mb-2">
-            ComicsCC
-            <br />
-            <span className="text-xl text-yellow-400 italic font-normal">Hi or Low</span>
+        <div className="flex flex-col items-center gap-3 border-b-[3px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] px-6 py-5 text-center">
+          <h1 className="font-display text-3xl font-bold text-[#232931] leading-tight">
+            FoxyCards{" "}
+            <span className="text-xl font-bold text-[#5c3d00]">Hi or Low</span>
           </h1>
-          <div className="inline-flex items-center justify-center gap-2 bg-black/40 px-4 py-2 rounded-full border border-yellow-500/20">
-            <span className="text-yellow-500 font-bold text-lg">💰 Tokens:</span>
+          <div className="gui-counter-blue px-4 py-1.5 text-base">
+            <span>🪙 Practice Chips:</span>
             <span
               id="balance-display"
               data-testid="text-token-balance"
-              className="text-white font-bold text-xl tracking-wider"
+              className="ml-1.5 font-mono font-bold tracking-wider"
             >
               {balance}
             </span>
@@ -211,13 +187,13 @@ export default function GamesPage() {
         </div>
 
         {/* Game Area */}
-        <div className="p-6">
+        <div className="p-6 space-y-5">
           {/* Cards Display */}
-          <div className="flex justify-center gap-4 h-48 mb-8" id="cards-container">
+          <div className="gui-panel-cream flex justify-center gap-4 p-5" id="cards-container">
             {card1 ? (
               <div
                 key={`card1-${card1.suit}-${card1.display}`}
-                className="card-enter w-32 h-48 bg-white rounded-xl shadow-[0_5px_15px_rgba(0,0,0,0.4)] flex flex-col justify-between p-2 select-none"
+                className="card-enter w-32 h-48 bg-white border-[2.5px] border-[#232931] rounded-xl shadow-[0_4px_0_#232931] flex flex-col justify-between p-2.5 select-none"
                 data-testid="card-slot-1"
               >
                 <div className={`${card1.color} text-lg font-bold leading-none`}>
@@ -236,7 +212,7 @@ export default function GamesPage() {
               </div>
             ) : (
               <div
-                className="w-32 h-48 border-2 border-dashed border-white/20 rounded-xl flex items-center justify-center text-white/30"
+                className="w-32 h-48 border-[2.5px] border-dashed border-[#232931]/30 bg-white/70 rounded-xl flex items-center justify-center font-display text-sm font-bold text-[#5c6672]"
                 data-testid="card-slot-1-empty"
               >
                 Card 1
@@ -246,7 +222,7 @@ export default function GamesPage() {
             {card2 ? (
               <div
                 key={`card2-${card2.suit}-${card2.display}`}
-                className="card-enter w-32 h-48 bg-white rounded-xl shadow-[0_5px_15px_rgba(0,0,0,0.4)] flex flex-col justify-between p-2 select-none"
+                className="card-enter w-32 h-48 bg-white border-[2.5px] border-[#232931] rounded-xl shadow-[0_4px_0_#232931] flex flex-col justify-between p-2.5 select-none"
                 style={{ animationDelay: "100ms" }}
                 data-testid="card-slot-2"
               >
@@ -266,7 +242,7 @@ export default function GamesPage() {
               </div>
             ) : (
               <div
-                className="w-32 h-48 border-2 border-dashed border-white/20 rounded-xl flex items-center justify-center text-white/30"
+                className="w-32 h-48 border-[2.5px] border-dashed border-[#232931]/30 bg-white/70 rounded-xl flex items-center justify-center font-display text-sm font-bold text-[#5c6672]"
                 data-testid="card-slot-2-empty"
               >
                 Card 2
@@ -277,7 +253,7 @@ export default function GamesPage() {
           {/* Messages */}
           <div
             id="message-container"
-            className="text-center h-12 mb-4 flex items-center justify-center transition-all duration-300"
+            className="text-center min-h-12 flex items-center justify-center transition-all duration-300"
           >
             <p id="game-message" data-testid="text-game-message" className={messageClassName}>
               {message.text}
@@ -290,11 +266,11 @@ export default function GamesPage() {
               <div className="flex flex-col gap-2">
                 <label
                   htmlFor="wager-input"
-                  className="text-sm text-slate-400 font-semibold uppercase tracking-wider text-center"
+                  className="font-display text-xs text-[#5c6672] font-bold uppercase tracking-wider text-center"
                 >
                   Your Wager
                 </label>
-                <div className="flex gap-2 justify-center">
+                <div className="flex gap-2.5 justify-center">
                   <input
                     type="number"
                     id="wager-input"
@@ -302,7 +278,7 @@ export default function GamesPage() {
                     value={wagerInput}
                     min={1}
                     onChange={(e) => setWagerInput(e.target.value)}
-                    className="w-24 bg-black/50 border border-yellow-600/50 rounded-lg text-center text-xl font-bold text-white focus:outline-none focus:border-yellow-400 transition-colors"
+                    className="gui-input w-28 h-11 text-center text-xl font-bold"
                   />
                   <button
                     id="btn-deal"
@@ -310,9 +286,7 @@ export default function GamesPage() {
                     data-testid="btn-deal"
                     disabled={balance <= 0}
                     onClick={handleDeal}
-                    className={`bg-gradient-to-r from-yellow-600 to-yellow-500 hover:from-yellow-500 hover:to-yellow-400 text-slate-900 font-bold py-2 px-6 rounded-lg shadow-[0_0_15px_rgba(234,179,8,0.3)] transition-all transform hover:scale-105 active:scale-95 ${
-                      balance <= 0 ? "opacity-50 cursor-not-allowed" : ""
-                    }`}
+                    className="gui-btn gui-btn-orange h-11 px-7 text-base"
                   >
                     Deal
                   </button>
@@ -323,17 +297,17 @@ export default function GamesPage() {
 
           {/* Controls: Guessing Phase */}
           {gameState === "guessing" && (
-            <div id="guessing-controls" className="flex flex-col gap-4">
-              <p className="text-center text-slate-300 mb-2">
+            <div id="guessing-controls" className="flex flex-col gap-3">
+              <p className="text-center text-sm font-bold text-[#5c6672]">
                 Will the next card be higher or lower?
               </p>
-              <div className="flex gap-4 justify-center">
+              <div className="flex gap-3 justify-center">
                 <button
                   id="btn-higher"
                   type="button"
                   data-testid="btn-higher"
                   onClick={() => handleGuess("higher")}
-                  className="flex-1 bg-gradient-to-t from-emerald-700 to-emerald-500 hover:from-emerald-600 hover:to-emerald-400 text-white font-bold py-3 px-4 rounded-lg shadow-lg transition-all transform hover:-translate-y-1 active:translate-y-0"
+                  className="gui-btn gui-btn-blue flex-1 h-12 text-base"
                 >
                   ⬆ Higher
                 </button>
@@ -342,7 +316,7 @@ export default function GamesPage() {
                   type="button"
                   data-testid="btn-lower"
                   onClick={() => handleGuess("lower")}
-                  className="flex-1 bg-gradient-to-t from-red-800 to-red-600 hover:from-red-700 hover:to-red-500 text-white font-bold py-3 px-4 rounded-lg shadow-lg transition-all transform hover:-translate-y-1 active:translate-y-0"
+                  className="gui-btn gui-btn-orange flex-1 h-12 text-base"
                 >
                   ⬇ Lower
                 </button>
@@ -352,40 +326,48 @@ export default function GamesPage() {
 
           {/* Controls: Result Phase */}
           {gameState === "result" && (
-            <div id="result-controls" className="flex justify-center mt-4">
+            <div id="result-controls" className="flex justify-center pt-1">
               <button
                 id="btn-play-again"
                 type="button"
                 data-testid="btn-play-again"
                 onClick={handlePlayAgain}
-                className="bg-slate-700 hover:bg-slate-600 text-white border border-slate-500 font-bold py-3 px-8 rounded-lg shadow-lg transition-all transform hover:scale-105 active:scale-95"
+                className="gui-btn gui-btn-yellow h-11 px-8 text-base"
               >
                 Play Again
               </button>
             </div>
           )}
 
-          {/* Collect Tokens Prompt when Out of Tokens */}
+          {/* Reload Practice Chips Prompt when Out of Chips */}
           {gameState === "betting" && balance <= 0 && (
             <div
               id="bankrupt-container"
-              className="flex flex-col items-center gap-2.5 mt-6 rounded-xl border border-yellow-500/30 bg-black/40 p-4 text-center"
+              className="gui-panel-cream flex flex-col items-center gap-3 p-4 text-center"
             >
-              <p className="text-xs text-slate-300 font-semibold">
-                Collect reward points &amp; tokens by purchasing from the Cards section or buying tokens:
+              <p className="text-xs text-[#232931] font-bold">
+                Out of table practice chips! Reload free practice chips to keep playing, or earn redeemable reward points above:
               </p>
               <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBankruptRescue}
+                  data-testid="btn-reload-chips"
+                  className="gui-btn gui-btn-orange h-9 px-4 text-xs"
+                >
+                  🪙 Reload 1,000 Chips
+                </button>
                 <Link
                   href="/games/rewards#buy-tokens"
                   data-testid="btn-bankrupt-buy-tokens"
-                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs py-2 px-4 rounded-lg shadow-md transition-colors"
+                  className="gui-btn gui-btn-yellow h-9 px-4 text-xs"
                 >
-                  🪙 Buy Tokens
+                  🎟️ Buy Reward Points
                 </Link>
                 <Link
                   href="/cards"
                   data-testid="btn-bankrupt-buy-cards"
-                  className="bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-xs py-2 px-4 rounded-lg shadow-md transition-colors"
+                  className="gui-btn gui-btn-blue h-9 px-4 text-xs"
                 >
                   💳 Buy Cards (+1,000 Pts)
                 </Link>

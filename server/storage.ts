@@ -5,6 +5,7 @@ import {
   type StockItem, type Order, type OrderItem, type Transaction, type RedeemCode, type Announcement, type InsertAnnouncement, type UploadedImage,
   type Card, type InsertCard, type CardBase, type SellerApplication, type Ach, type InsertAch, type CryptoAddress
 } from "../shared/schema.js";
+import { randomBytes } from "crypto";
 import { eq, and, sql, desc, lt } from "drizzle-orm";
 import { pool } from "./db.js";
 import { awardGameTokens, calculateShopRewardPoints } from "./game-tokens.js";
@@ -16,6 +17,7 @@ export interface IStorage {
   getUserByEmail(email: string): Promise<User | undefined>;
   createUser(user: InsertUser): Promise<User>;
   updateUserBalance(userId: number, amountCents: number): Promise<User>;
+  debitUserBalanceIfSufficient(userId: number, amountCents: number): Promise<User | null>;
   updateProtectedBalance(userId: number, amountCents: number): Promise<User>;
   setProtectedBalance(userId: number, value: number): Promise<User>;
   getAllUsers(): Promise<User[]>;
@@ -45,7 +47,7 @@ export interface IStorage {
   createOrder(userId: number, items: { variantId: number; quantity: number }[], cardIds?: number[]): Promise<Order>;
   getOrders(userId: number): Promise<(Order & { items: (OrderItem & { stockItem: StockItem | null, variant: Variant | null })[] })[]>;
   getOrder(id: number): Promise<(Order & { items: (OrderItem & { stockItem: StockItem | null, variant: Variant | null })[] }) | undefined>;
-  getAllOrders(): Promise<any[]>;
+  getAllOrders(options?: { includeUserEmail?: boolean }): Promise<any[]>;
   refundOrder(orderId: number): Promise<Order>;
   replaceOrder(orderId: number): Promise<Order>;
   
@@ -399,21 +401,71 @@ export class DatabaseStorage implements IStorage {
       .where(and(eq(stockItems.orderId, orderId), eq(stockItems.isReserved, true), eq(stockItems.isSold, false)));
   }
 
+  async debitUserBalanceIfSufficient(userId: number, amountCents: number): Promise<User | null> {
+    if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+      throw new Error("Invalid debit amount");
+    }
+    if (amountCents === 0) {
+      const user = await this.getUser(userId);
+      return user ?? null;
+    }
+    const [updated] = await db
+      .update(users)
+      .set({ balance: sql`${users.balance} - ${amountCents}` })
+      .where(and(eq(users.id, userId), sql`${users.balance} >= ${amountCents}`))
+      .returning();
+    return updated ?? null;
+  }
+
   async createOrder(userId: number, items: { variantId: number; quantity: number; sellerId?: number }[], cardIds: number[] = [], discountCodeId?: number | null): Promise<Order> {
-    // ── Step 1: Calculate totals and validate BEFORE touching any stock ──
+    // ── Step 1: Validate inputs, calculate totals, and check stock BEFORE touching state ──
+    const normalizedItems = (Array.isArray(items) ? items : []).map((item) => {
+      const variantId = Number(item?.variantId);
+      const quantity = Number(item?.quantity);
+      if (!Number.isSafeInteger(variantId) || variantId <= 0) {
+        throw new Error("Invalid variant ID");
+      }
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
+        throw new Error("Quantity must be a whole number between 1 and 100");
+      }
+      const sellerId = item?.sellerId !== undefined && Number.isSafeInteger(Number(item.sellerId)) && Number(item.sellerId) > 0
+        ? Number(item.sellerId)
+        : undefined;
+      return { variantId, quantity, sellerId };
+    });
+
+    const uniqueCardIds: number[] = [];
+    const seenCardIds = new Set<number>();
+    for (const rawId of Array.isArray(cardIds) ? cardIds : []) {
+      const cid = Number(rawId);
+      if (!Number.isSafeInteger(cid) || cid <= 0) {
+        throw new Error("Invalid card ID");
+      }
+      if (!seenCardIds.has(cid)) {
+        seenCardIds.add(cid);
+        uniqueCardIds.push(cid);
+      }
+    }
+
+    if (normalizedItems.length === 0 && uniqueCardIds.length === 0) {
+      throw new Error("Order must include at least one item");
+    }
+
     let rawTotal = 0;
     const variantMap: Record<number, typeof variants.$inferSelect> = {};
 
-    for (const item of items) {
+    for (const item of normalizedItems) {
       const [variant] = await db.select().from(variants).where(eq(variants.id, item.variantId));
-      if (!variant) throw new Error("Variant not found");
+      if (!variant || !Number.isSafeInteger(variant.price) || variant.price < 0) {
+        throw new Error("Variant not found");
+      }
       variantMap[item.variantId] = variant;
       rawTotal += variant.price * item.quantity;
     }
 
     const cardMap: Record<number, typeof cards.$inferSelect> = {};
     const cardPurchases: { cardId: number; price: number }[] = [];
-    for (const cardId of cardIds) {
+    for (const cardId of uniqueCardIds) {
       const [card] = await db.select().from(cards).where(eq(cards.id, cardId));
       if (!card) throw new Error("Card not found");
       if (card.isSold) throw new Error("Card already sold");
@@ -429,12 +481,14 @@ export class DatabaseStorage implements IStorage {
     if (discountCodeId) {
       const [dc] = await db.select().from(discountCodes).where(eq(discountCodes.id, discountCodeId));
       if (dc && dc.isActive && !(dc.maxUses !== null && dc.usedCount >= dc.maxUses) && !(dc.expiresAt && new Date(dc.expiresAt) < new Date())) {
-        const discountAmount = dc.type === "percent"
-          ? Math.round(rawTotal * dc.value / 100)
-          : Math.min(dc.value, rawTotal);
-        total = Math.max(0, rawTotal - discountAmount);
-        activeDiscount = dc;
-        discountApplied = true;
+        if (!dc.minOrder || rawTotal >= dc.minOrder) {
+          const discountAmount = dc.type === "percent"
+            ? Math.round(rawTotal * dc.value / 100)
+            : Math.min(dc.value, rawTotal);
+          total = Math.max(0, rawTotal - discountAmount);
+          activeDiscount = dc;
+          discountApplied = true;
+        }
       }
     }
 
@@ -450,18 +504,19 @@ export class DatabaseStorage implements IStorage {
 
     if (rawTotal < 100) throw new Error("Order total must be at least $1.00");
 
-    // Check balance BEFORE consuming any stock
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
-    if (!user || user.balance < total) throw new Error("Insufficient balance");
+    // Pre-check balance before touching stock
+    const [preCheckUser] = await db.select().from(users).where(eq(users.id, userId));
+    if (!preCheckUser || preCheckUser.balance < total) throw new Error("Insufficient balance");
 
-    // ── Step 2: Reserve stock atomically ──
+    // ── Step 2: Reserve stock & claim cards atomically ──
     const reservedStockItems: { variantId: number, stockItemId: number, price: number, content: string }[] = [];
+    const claimedCardIds: number[] = [];
 
     try {
-      for (const item of items) {
+      for (const item of normalizedItems) {
         const variant = variantMap[item.variantId];
         for (let i = 0; i < item.quantity; i++) {
-          const stockItem = await this.reserveStockItem(item.variantId, (item as any).sellerId || undefined);
+          const stockItem = await this.reserveStockItem(item.variantId, item.sellerId);
           if (!stockItem) {
             throw new Error(`Out of stock: ${variant.name}`);
           }
@@ -473,23 +528,39 @@ export class DatabaseStorage implements IStorage {
           });
         }
       }
+
+      for (const cp of cardPurchases) {
+        const [claimedCard] = await db
+          .update(cards)
+          .set({ isSold: true, userId })
+          .where(and(eq(cards.id, cp.cardId), eq(cards.isSold, false)))
+          .returning({ id: cards.id });
+        if (!claimedCard) {
+          throw new Error("Card already sold");
+        }
+        claimedCardIds.push(claimedCard.id);
+      }
+
+      // ── Step 3: Atomically debit user balance once all inventory is secured ──
+      const debited = await this.debitUserBalanceIfSufficient(userId, total);
+      if (!debited) {
+        throw new Error("Insufficient balance");
+      }
     } catch (err) {
-      // Release any stock we already reserved before re-throwing
       for (const res of reservedStockItems) {
-        await db.update(stockItems)
-          .set({ isSold: false })
-          .where(eq(stockItems.id, res.stockItemId));
+        await db.update(stockItems).set({ isSold: false }).where(eq(stockItems.id, res.stockItemId));
+      }
+      for (const cid of claimedCardIds) {
+        await db.update(cards).set({ isSold: false, userId: cardMap[cid]?.userId ?? null }).where(eq(cards.id, cid));
       }
       throw err;
     }
 
-    // ── Step 3: Deduct balance and create the order ──
-    await this.updateUserBalance(userId, -total);
     await this.createTransaction(userId, -total, "purchase", `Order purchase`);
 
     // Increment discount code usage
     if (discountApplied && activeDiscount) {
-      await db.update(discountCodes).set({ usedCount: activeDiscount.usedCount + 1 }).where(eq(discountCodes.id, activeDiscount.id));
+      await db.update(discountCodes).set({ usedCount: sql`${discountCodes.usedCount} + 1` }).where(eq(discountCodes.id, activeDiscount.id));
     }
 
     // Build delivery content from reserved stock
@@ -502,7 +573,7 @@ export class DatabaseStorage implements IStorage {
     const deliveryContent = JSON.stringify(
       Object.fromEntries(Object.entries(deliveryParts).map(([k, v]) => [k, v.join("\n\n")]))
     );
-    const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+    const publicOrderId = randomBytes(8).toString("hex");
     const [order] = await db.insert(orders).values({
       userId,
       orderId: publicOrderId,
@@ -534,23 +605,37 @@ export class DatabaseStorage implements IStorage {
         price: cp.price,
         quantity: 1
       });
-      const originalCard = cardMap[cp.cardId];
-      const originalSellerId = originalCard?.userId;
-      await db.update(cards).set({ isSold: true, userId }).where(eq(cards.id, cp.cardId));
-
     }
 
     return order;
   }
 
   async createPendingOrder(userId: number, items: { variantId: number; quantity: number }[], cardIds: number[] = [], discountCodeId?: number | null): Promise<Order> {
+    const normalizedItems = (Array.isArray(items) ? items : []).map((item) => {
+      const variantId = Number(item?.variantId);
+      const quantity = Number(item?.quantity);
+      if (!Number.isSafeInteger(variantId) || variantId <= 0) {
+        throw new Error("Invalid variant ID");
+      }
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
+        throw new Error("Quantity must be a whole number between 1 and 100");
+      }
+      return { variantId, quantity };
+    });
+
+    if (normalizedItems.length === 0) {
+      throw new Error("Order must include at least one item");
+    }
+
     let total = 0;
     const heldItems: { variantId: number; stockItemId: number; price: number; quantity: number }[] = [];
 
     // Calculate total and check stock availability first
-    for (const item of items) {
+    for (const item of normalizedItems) {
       const [variant] = await db.select().from(variants).where(eq(variants.id, item.variantId));
-      if (!variant) throw new Error("Variant not found");
+      if (!variant || !Number.isSafeInteger(variant.price) || variant.price < 0) {
+        throw new Error("Variant not found");
+      }
       total += variant.price * item.quantity;
 
       // Check there is enough stock before creating the order
@@ -562,15 +647,19 @@ export class DatabaseStorage implements IStorage {
     }
 
     const rawTotal = total;
+    if (rawTotal < 100) throw new Error("Order total must be at least $1.00");
+
     let activeDiscount: typeof discountCodes.$inferSelect | null = null;
     if (discountCodeId) {
       const [dc] = await db.select().from(discountCodes).where(eq(discountCodes.id, discountCodeId));
       if (dc && dc.isActive && !(dc.maxUses !== null && dc.usedCount >= dc.maxUses) && !(dc.expiresAt && new Date(dc.expiresAt) < new Date())) {
-        const discountAmount = dc.type === "percent"
-          ? Math.round(rawTotal * dc.value / 100)
-          : Math.min(dc.value, rawTotal);
-        total = Math.max(0, rawTotal - discountAmount);
-        activeDiscount = dc;
+        if (!dc.minOrder || rawTotal >= dc.minOrder) {
+          const discountAmount = dc.type === "percent"
+            ? Math.round(rawTotal * dc.value / 100)
+            : Math.min(dc.value, rawTotal);
+          total = Math.max(0, rawTotal - discountAmount);
+          activeDiscount = dc;
+        }
       }
     }
 
@@ -584,7 +673,7 @@ export class DatabaseStorage implements IStorage {
       total = Math.max(0, Math.round(total * (1 - rankDiscountPct / 100)));
     }
 
-    const publicOrderId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+    const publicOrderId = randomBytes(8).toString("hex");
     const [order] = await db.insert(orders).values({
       userId,
       orderId: publicOrderId,
@@ -593,12 +682,10 @@ export class DatabaseStorage implements IStorage {
     }).returning();
 
     // Hold one stock item per unit ordered — release everything and cancel the order if any hold fails
-    const variantCache: Record<number, typeof variants.$inferSelect> = {};
     try {
-      for (const item of items) {
+      for (const item of normalizedItems) {
         const [variant] = await db.select().from(variants).where(eq(variants.id, item.variantId));
         if (!variant) throw new Error("Variant not found");
-        variantCache[item.variantId] = variant;
 
         for (let i = 0; i < item.quantity; i++) {
           const held = await this.holdStockItem(item.variantId, order.id);
@@ -615,7 +702,7 @@ export class DatabaseStorage implements IStorage {
 
     // Only increment discount usage after stock holds succeed — prevents count leaking on failed orders
     if (activeDiscount) {
-      await db.update(discountCodes).set({ usedCount: activeDiscount.usedCount + 1 }).where(eq(discountCodes.id, activeDiscount.id));
+      await db.update(discountCodes).set({ usedCount: sql`${discountCodes.usedCount} + 1` }).where(eq(discountCodes.id, activeDiscount.id));
     }
 
     // Create one order item per held stock item (each unit gets its own row)
@@ -897,7 +984,8 @@ export class DatabaseStorage implements IStorage {
     return { ...order, items: itemsWithDetails };
   }
 
-  async getAllOrders(): Promise<any[]> {
+  async getAllOrders(options: { includeUserEmail?: boolean } = {}): Promise<any[]> {
+    const includeUserEmail = options.includeUserEmail !== false;
     const allOrders = await db.select().from(orders).orderBy(desc(orders.createdAt));
     const result = [];
     for (const o of allOrders) {
@@ -934,7 +1022,19 @@ export class DatabaseStorage implements IStorage {
         }
       } catch (e) {}
       const [verif] = await db.select().from(verifications).where(eq(verifications.userId, o.userId)).catch(() => [undefined]);
-      result.push({ ...o, user: { id: user?.id, username: user?.username, email: user?.email, telegramUsername: verif?.telegramUsername || null, channelName: verif?.channelName || null, channelLink: verif?.channelLink || null }, items: itemsWithDetails, paymentMethod });
+      result.push({
+        ...o,
+        user: {
+          id: user?.id,
+          username: user?.username,
+          ...(includeUserEmail ? { email: user?.email } : {}),
+          telegramUsername: verif?.telegramUsername || null,
+          channelName: verif?.channelName || null,
+          channelLink: verif?.channelLink || null,
+        },
+        items: itemsWithDetails,
+        paymentMethod,
+      });
     }
     return result;
   }
@@ -1104,20 +1204,34 @@ export class DatabaseStorage implements IStorage {
     return t;
   }
 
-  async updateSupportTicket(id: number, data: any): Promise<any> {
-    // Use raw SQL to avoid Drizzle's enum type-check on the status column
+  async updateSupportTicket(
+    id: number,
+    data: { status?: "open" | "refunded" | "replaced" | "resolved"; adminMessage?: string | null },
+  ): Promise<any> {
+    const allowedStatuses = new Set(["open", "refunded", "replaced", "resolved"]);
     const setClauses: string[] = [];
     const values: any[] = [];
     let idx = 1;
-    for (const [key, value] of Object.entries(data)) {
-      const col = key.replace(/([A-Z])/g, '_$1').toLowerCase(); // camelCase → snake_case
-      setClauses.push(`${col} = $${idx++}`);
-      values.push(value);
+
+    if (data.status !== undefined) {
+      if (!allowedStatuses.has(data.status)) {
+        throw new Error("Invalid support ticket status");
+      }
+      setClauses.push(`status = $${idx++}`);
+      values.push(data.status);
+    }
+    if (data.adminMessage !== undefined) {
+      const sanitizedMsg = data.adminMessage === null ? "" : String(data.adminMessage).slice(0, 2000);
+      setClauses.push(`admin_message = $${idx++}`);
+      values.push(sanitizedMsg);
+    }
+    if (setClauses.length === 0) {
+      return this.getSupportTicket(id);
     }
     values.push(id);
     const result = await pool.query(
-      `UPDATE support_tickets SET ${setClauses.join(', ')} WHERE id = $${idx} RETURNING *`,
-      values
+      `UPDATE support_tickets SET ${setClauses.join(", ")} WHERE id = $${idx} RETURNING *`,
+      values,
     );
     return result.rows[0];
   }
@@ -1158,7 +1272,7 @@ export class DatabaseStorage implements IStorage {
       .filter(Boolean).join("|");
 
     // Create a matching order so it shows in "Orders"
-    const publicOrderId = Math.random().toString(36).substring(2, 15);
+    const publicOrderId = randomBytes(6).toString("hex");
     const [order] = await db.insert(orders).values({
       userId,
       orderId: `CARD-${publicOrderId}`,
@@ -1302,7 +1416,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async purchaseAch(achId: number): Promise<Ach> {
-    const [updated] = await db.update(achs).set({ isSold: true }).where(eq(achs.id, achId)).returning();
+    const [updated] = await db
+      .update(achs)
+      .set({ isSold: true })
+      .where(and(eq(achs.id, achId), eq(achs.isSold, false)))
+      .returning();
+    if (!updated) {
+      throw new Error("ACH not found or already sold");
+    }
     return updated;
   }
 

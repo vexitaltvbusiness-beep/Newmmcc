@@ -1,5 +1,20 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
-import { getAuthToken } from "./authToken";
+import { getAuthHeaders, getAuthToken } from "./authToken";
+
+export function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const incomingHeaders =
+    init.headers instanceof Headers
+      ? Object.fromEntries(init.headers.entries())
+      : Array.isArray(init.headers)
+        ? Object.fromEntries(init.headers)
+        : (init.headers as Record<string, string> | undefined);
+
+  return fetch(input, {
+    ...init,
+    credentials: init.credentials ?? "include",
+    headers: getAuthHeaders(incomingHeaders),
+  });
+}
 
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {

@@ -124,6 +124,9 @@ function hasBilling(extras: string): boolean {
   return (extras ?? "").split(/[|\t]/).length >= 5;
 }
 function hasFeature(card: CatalogCard, feature: string): boolean {
+  if (card.features && typeof card.features[feature] === "boolean") {
+    return Boolean(card.features[feature]);
+  }
   const extras = String(card.extras ?? "");
   const tokens = extras.split(/[|\t]/).map((part: string) => part.trim()).filter(Boolean);
   switch (feature) {
@@ -139,6 +142,22 @@ function hasFeature(card: CatalogCard, feature: string): boolean {
   }
 }
 
+function getCardBin(card: CatalogCard): string {
+  return String(card.bin || extractBin(card.cardNumber ?? card.maskedCard ?? ""));
+}
+
+function getCardCity(card: CatalogCard): string {
+  return String(card.city ?? extractCity(card.extras ?? ""));
+}
+
+function getCardState(card: CatalogCard): string {
+  return String(card.state ?? extractState(card.extras ?? ""));
+}
+
+function getCardZip(card: CatalogCard): string {
+  return String(card.zip ?? extractZip(card.extras ?? ""));
+}
+
 function formatCardNumber(card: CatalogCard): string {
   const digits = String(card.maskedCard ?? card.cardNumber ?? "").replace(/\D/g, "");
   return `•••• ${digits.slice(-4) || "••••"}`;
@@ -149,10 +168,10 @@ function toCardDetails(card: CatalogCard): CardDetails {
   return {
     id: card.id,
     maskedNumber: formatCardNumber(card),
-    bin: extractBin(card.cardNumber),
-    city: extractCity(card.extras ?? ""),
-    state: extractState(card.extras ?? ""),
-    zip: extractZip(card.extras ?? ""),
+    bin: getCardBin(card),
+    city: getCardCity(card),
+    state: getCardState(card),
+    zip: getCardZip(card),
     brand: card.binData?.brand || card.binData?.scheme || "",
     type: card.binData?.type || "",
     level: card.binData?.level || card.level || "",
@@ -161,6 +180,7 @@ function toCardDetails(card: CatalogCard): CardDetails {
     base: card.baseName || "",
     price: Number(card.price) || 0,
     extras: String(card.extras ?? ""),
+    features: card.features,
   };
 }
 
@@ -235,7 +255,7 @@ export default function CardsPage() {
   const filterOptions = useMemo(() => {
     const list = cards ?? [];
     const countryCodes = Array.from(new Set(list.map((card) => String(card.binData?.countryCode ?? "").toUpperCase()).filter(Boolean))).sort();
-    const states = Array.from(new Set(list.map((card) => extractState(card.extras ?? "")).filter(Boolean))).sort();
+    const states = Array.from(new Set(list.map((card) => getCardState(card)).filter(Boolean))).sort();
     const dynamicBrands = Array.from(new Set(list.map((card) => String(card.binData?.brand || card.binData?.scheme || "").trim()).filter(Boolean)));
     const brandMap = new Map<string, string>();
     DEFAULT_NETWORKS.forEach((net) => brandMap.set(net.toUpperCase(), net));
@@ -254,12 +274,12 @@ export default function CardsPage() {
     const list = cards ?? [];
     const q = search.trim().toLowerCase();
     const matching = list.filter((card) => {
-      const bin = extractBin(card.cardNumber);
+      const bin = getCardBin(card);
       const brand = String(card.binData?.brand || card.binData?.scheme || "");
       const bank = String(card.binData?.bank ?? "");
       const countryCode = String(card.binData?.countryCode ?? "").toUpperCase();
-      const zip = extractZip(card.extras ?? "");
-      const state = extractState(card.extras ?? "");
+      const zip = getCardZip(card);
+      const state = getCardState(card);
       const price = Number(card.price ?? 0) / 100;
       const matchesSearch = !q || [bin, card.baseName, card.baseUploaderName, brand, card.binData?.type, bank, countryName(countryCode)]
         .some((value) => String(value ?? "").toLowerCase().includes(q));
@@ -415,15 +435,15 @@ export default function CardsPage() {
     const countryCode = String(card.binData?.countryCode ?? "");
     switch (id) {
       case "number": return formatCardNumber(card);
-      case "bin": return extractBin(card.cardNumber) || "—";
+      case "bin": return getCardBin(card) || "—";
       case "brand": return card.binData?.brand || card.binData?.scheme || "—";
       case "type": return card.binData?.type || "—";
       case "level": return card.binData?.level || card.level || "—";
       case "issuer": return card.binData?.bank || "—";
       case "country": return `${countryFlag(countryCode)} ${countryName(card.binData?.country || countryCode)}`.trim() || "—";
-      case "city": return extractCity(card.extras ?? "") || "—";
-      case "state": return extractState(card.extras ?? "") || "—";
-      case "zip": return extractZip(card.extras ?? "") || "—";
+      case "city": return getCardCity(card) || "—";
+      case "state": return getCardState(card) || "—";
+      case "zip": return getCardZip(card) || "—";
       case "base": return card.baseName || "—";
       case "price": return `$${(Number(card.price ?? 0) / 100).toFixed(2)}`;
     }
@@ -1053,7 +1073,7 @@ export default function CardsPage() {
                     <dl className={`grid grid-cols-2 gap-x-3 gap-y-2 border-t-[2px] pt-2.5 ${selected ? "border-white/35" : "border-[#232931]/20"}`}>
                       <div className="min-w-0">
                         <dt className={`text-[10px] font-extrabold uppercase tracking-wide ${selected ? "text-white/75" : "text-[#6b5617]"}`}>BIN</dt>
-                        <dd className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums">{extractBin(card.cardNumber) || "—"}</dd>
+                        <dd className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums">{getCardBin(card) || "—"}</dd>
                       </div>
                       <div className="min-w-0">
                         <dt className={`text-[10px] font-extrabold uppercase tracking-wide ${selected ? "text-white/75" : "text-[#6b5617]"}`}>Issuer</dt>

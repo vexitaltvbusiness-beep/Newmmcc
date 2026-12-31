@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -33,7 +33,7 @@ export default function BecomeSellerPage() {
   const { data: application, isLoading } = useQuery<any>({
     queryKey: ["/api/seller/me"],
     queryFn: async () => {
-      const res = await fetch("/api/seller/me", { credentials: "include" });
+      const res = await apiFetch("/api/seller/me");
       if (!res.ok) return null;
       return res.json();
     },

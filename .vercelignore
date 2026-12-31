@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.data/
+.aistudio/
+.playwright-cli/
+.vercel/
+coverage/
+*.log
+*.tsbuildinfo
+**/*.test.ts
+**/*.test.tsx
+vitest.config.ts
+walkthrough.md

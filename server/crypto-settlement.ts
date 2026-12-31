@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { cryptoPayments, transactions, users } from "../shared/schema.js";
+import { cryptoPayments, orders, transactions, users } from "../shared/schema.js";
 import { db } from "./db.js";
 import { storage } from "./storage.js";
 
@@ -37,6 +37,20 @@ export async function settleCryptoPayment(paymentId: number): Promise<boolean> {
 
     if (!existingTransaction) {
       if (payment.purpose === "order" && payment.orderId) {
+        const [pendingOrder] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, payment.orderId))
+          .limit(1);
+
+        if (
+          !pendingOrder ||
+          pendingOrder.userId !== payment.userId ||
+          payment.amount < pendingOrder.total
+        ) {
+          throw new Error("Crypto payment does not match pending order ownership or total");
+        }
+
         await storage.fulfillPendingOrder(payment.orderId);
         await tx.insert(transactions).values({
           userId: payment.userId,

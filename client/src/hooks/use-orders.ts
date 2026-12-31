@@ -1,17 +1,19 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl } from "@shared/routes";
 import { useToast } from "@/hooks/use-toast";
+import { apiFetch } from "@/lib/queryClient";
 import { useCart } from "./use-cart";
 import {
   applyEarnedPointsToBalance,
   calculateShopRewardPoints,
 } from "@/components/GameRewardsBar";
 
-export function useOrders() {
+export function useOrders(enabled = true) {
   return useQuery({
     queryKey: [api.orders.list.path],
+    enabled,
     queryFn: async () => {
-      const res = await fetch(api.orders.list.path);
+      const res = await apiFetch(api.orders.list.path);
       if (!res.ok) throw new Error("Failed to fetch orders");
       return api.orders.list.responses[200].parse(await res.json());
     },
@@ -23,7 +25,7 @@ export function useOrder(id: number) {
     queryKey: [api.orders.get.path, id],
     queryFn: async () => {
       const url = buildUrl(api.orders.get.path, { id });
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error("Failed to fetch order");
       return api.orders.get.responses[200].parse(await res.json());
@@ -39,7 +41,7 @@ export function useCreateOrder() {
 
   return useMutation({
     mutationFn: async (items: { variantId: number; quantity: number; cardId?: number }[]) => {
-      const res = await fetch(api.orders.create.path, {
+      const res = await apiFetch(api.orders.create.path, {
         method: api.orders.create.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ items, cardIds: items.filter(i => i.cardId).map(i => i.cardId) }),

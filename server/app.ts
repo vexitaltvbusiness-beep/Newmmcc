@@ -10,6 +10,7 @@ import { startTelegramBot } from "./telegram.js";
 import { log } from "./logger.js";
 import { ensureVouchSchema } from "./vouches.js";
 import { ensureTelegramReferralSchema } from "./telegram-referrals.js";
+import { ADMIN_EMAILS } from "./auth.js";
 
 declare module "http" {
   interface IncomingMessage {
@@ -29,6 +30,8 @@ export function createApp() {
   app.use(helmet({
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
     frameguard: false,
     referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   }));
@@ -124,7 +127,17 @@ export async function initializeApp(
     ensureVouchSchema(),
     ensureTelegramReferralSchema(),
   ]);
+  if (ADMIN_EMAILS.size > 0) {
+    await pool.query(
+      `UPDATE users SET role = 'admin' WHERE LOWER(email) = ANY($1::text[]) AND role <> 'admin'`,
+      [Array.from(ADMIN_EMAILS)],
+    );
+  }
   await registerRoutes(httpServer, app);
+
+  app.use("/api", (_req, res) => {
+    return res.status(404).json({ message: "API route not found" });
+  });
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -141,24 +154,23 @@ export async function initializeApp(
     return res.status(status).json({ message });
   });
 
-  // Seed default empty site settings asynchronously so server startup is never delayed.
-  void (async () => {
-    try {
-      await db.execute(sql`
-        INSERT INTO site_settings (key, value) VALUES
-          ('cashapp_tag',            ''),
-          ('payment_method_cashapp', 'false'),
-          ('payment_method_chime',   'false'),
-          ('payment_method_zelle',   'false'),
-          ('payment_method_applepay', 'false'),
-          ('payment_method_crypto',  'true')
-        ON CONFLICT (key) DO NOTHING
-      `);
-      log("Site settings initialization complete");
-    } catch (e) {
-      console.error("Site settings initialization failed:", e);
-    }
-  })();
+  // Ensure default empty site settings exist (awaited so short-lived serverless
+  // invocations never drop in-flight queries when freezing).
+  try {
+    await db.execute(sql`
+      INSERT INTO site_settings (key, value) VALUES
+        ('cashapp_tag',            ''),
+        ('payment_method_cashapp', 'false'),
+        ('payment_method_chime',   'false'),
+        ('payment_method_zelle',   'false'),
+        ('payment_method_applepay', 'false'),
+        ('payment_method_crypto',  'true')
+      ON CONFLICT (key) DO NOTHING
+    `);
+    log("Site settings initialization complete");
+  } catch (e) {
+    console.error("Site settings initialization failed:", e);
+  }
 
   // Vercel functions are short-lived and may scale horizontally, so long-running
   // cleanup, payment polling, and Telegram polling stay disabled there.

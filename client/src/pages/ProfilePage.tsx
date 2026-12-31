@@ -10,12 +10,14 @@ import { Loader2, Package, Clock, Gift, Mail, Key, User, Calendar, Link2, LogOut
 import { useState, useEffect } from "react";
 import { Link } from "wouter";
 import { cn } from "@/lib/utils";
-import { SiBitcoin } from "react-icons/si";
+import { SiBitcoin } from "@/components/BrandIcons";
 import { useToast } from "@/hooks/use-toast";
 import { CryptoPaymentModal } from "@/components/CryptoPaymentModal";
-import { queryClient } from "@/lib/queryClient";
+import { apiFetch, queryClient } from "@/lib/queryClient";
+import { useQuery } from "@tanstack/react-query";
 import { formatDate, formatDateTime, formatTime } from "@/lib/date-utils";
 import { formatOrdersToCsv, triggerCsvDownload } from "@/lib/order-csv";
+import { getSafeHref, getSafeTelegramUsername } from "@/lib/safeUrl";
 
 export default function ProfilePage() {
   const { user, isLoading, logout } = useAuth();
@@ -210,17 +212,38 @@ function TelegramLinkSettings() {
   const [dailyRewardCodeLoading, setDailyRewardCodeLoading] = useState(false);
   const { toast } = useToast();
 
+  const { data: tgConfig } = useQuery<{
+    brandName: string;
+    botUsername: string;
+    requiredChannelTitle: string;
+    requiredChannelUrl: string;
+    requireNameKeyword: boolean;
+    requiredNameKeyword: string;
+    dailyRewardCents: number;
+    dailyReferralStartBonusCents: number;
+  }>({
+    queryKey: ["/api/telegram/config"],
+  });
+
+  const brandName = tgConfig?.brandName || "FoxyCards";
+  const botUsername = (tgConfig?.botUsername || "OmniMarketCCBot").replace(/^@+/, "");
+  const channelTitle = tgConfig?.requiredChannelTitle || `${brandName} rewards channel`;
+  const channelUrl = tgConfig?.requiredChannelUrl || "";
+  const requiredKeyword = tgConfig?.requiredNameKeyword || "FoxyCards";
+  const requireNameKeyword = tgConfig?.requireNameKeyword ?? true;
+  const referralDollars = ((tgConfig?.dailyReferralStartBonusCents ?? 100) / 100).toFixed(2);
+  const dailyDollars = ((tgConfig?.dailyRewardCents ?? 100) / 100).toFixed(2);
+
   const createDailyRewardCode = async () => {
     setDailyRewardCodeLoading(true);
     try {
-      const response = await fetch("/api/telegram/daily-rewards/link-code", {
+      const response = await apiFetch("/api/telegram/daily-rewards/link-code", {
         method: "POST",
-        credentials: "include",
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Could not create a link code");
       setDailyRewardCode(data.code);
-      toast({ title: "One-time code created", description: "Send /link followed by this code to the ComicsCC Telegram bot." });
+      toast({ title: "One-time code created", description: `Send /link followed by this code to @${botUsername}.` });
     } catch (error: any) {
       toast({ title: "Could not create code", description: error.message, variant: "destructive" });
     } finally {
@@ -231,7 +254,7 @@ function TelegramLinkSettings() {
   const copyLinkCommand = async () => {
     try {
       await navigator.clipboard.writeText(`/link ${dailyRewardCode}`);
-      toast({ title: "Telegram command copied", description: "Paste it into your private chat with the ComicsCC bot." });
+      toast({ title: "Telegram command copied", description: `Paste it into your private chat with @${botUsername}.` });
     } catch {
       toast({ title: "Could not copy command", description: "Select the code and copy it manually.", variant: "destructive" });
     }
@@ -246,44 +269,89 @@ function TelegramLinkSettings() {
             Link Telegram Account
           </CardTitle>
           <CardDescription className="text-xs font-bold text-[#232931]/75">
-            Connect your Telegram account to receive eligible reward payouts.
+            Connect your Telegram account to claim drops and receive ${dailyDollars}/day eligible rewards.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 p-4 sm:p-6">
-          <ol className="list-inside list-decimal space-y-2 text-sm font-semibold text-[#4b5563]">
-            <li>In Telegram, join the ComicsCC rewards channel.</li>
-            <li>Put <span className="font-extrabold text-[#232931]">ComicsCC</span> in your Telegram first or last name.</li>
-            <li>Generate a code below, then open the bot in a private chat and send <span className="font-mono font-bold text-[#232931]">/link CODE</span>.</li>
-          </ol>
-          <p className="text-sm font-semibold text-[#617389]">
-            Link here to receive your $1 referral bonuses in your ComicsCC balance. You can share your referral link before linking.
-          </p>
-          <button onClick={createDailyRewardCode} disabled={dailyRewardCodeLoading} className="gui-btn gui-btn-blue h-11 w-full px-5 text-sm sm:w-auto gap-2">
-            {dailyRewardCodeLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-            {dailyRewardCodeLoading ? "Creating code..." : "Generate Telegram link code"}
-          </button>
-          {dailyRewardCode && (
-            <div className="gui-alert gui-alert-info p-4 sm:p-5">
-              <p className="text-xs font-extrabold uppercase tracking-wider">Your one-time code</p>
-              <p className="mt-2 break-all font-mono text-2xl font-black tracking-[0.12em] text-[#232931] sm:text-3xl sm:tracking-[0.2em]">{dailyRewardCode}</p>
-              <p className="mt-2 text-sm font-semibold">Open the bot below within 15 minutes. Your one-time code will be sent securely to finish linking.</p>
-              <div className="mt-4 flex flex-wrap gap-3">
-                <a
-                  href={`https://t.me/OmniMarketCCBot?start=link_${dailyRewardCode}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="gui-btn gui-btn-orange h-10 px-4 text-sm gap-2"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  Open @OmniMarketCCBot
-                </a>
-                <button className="gui-btn gui-btn-yellow h-10 px-4 text-sm gap-2" onClick={copyLinkCommand}>
-                  <Copy className="h-4 w-4" />
-                  Copy /link command instead
-                </button>
-              </div>
-            </div>
-          )}
+          {(() => {
+            const safeChannelUrl = getSafeHref(channelUrl, { allowRelative: false, allowTelegramScheme: true });
+            const safeBotUsername = getSafeTelegramUsername(botUsername);
+            return (
+              <>
+                <ol className="list-inside list-decimal space-y-2 text-sm font-semibold text-[#4b5563]">
+                  <li>
+                    In Telegram, join{" "}
+                    {safeChannelUrl ? (
+                      <a
+                        href={safeChannelUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-extrabold text-[#2e8ae6] underline underline-offset-2"
+                      >
+                        {channelTitle}
+                      </a>
+                    ) : (
+                      <span className="font-extrabold text-[#232931]">{channelTitle}</span>
+                    )}
+                    .
+                  </li>
+                  {requireNameKeyword && (
+                    <li>
+                      Put <span className="font-extrabold text-[#232931]">{requiredKeyword}</span> in your Telegram first or last name.
+                    </li>
+                  )}
+                  <li>
+                    Generate a code below, then open <span className="font-bold text-[#232931]">@{safeBotUsername || botUsername}</span> in a private chat and send{" "}
+                    <span className="font-mono font-bold text-[#232931]">/link CODE</span>.
+                  </li>
+                </ol>
+                <p className="text-sm font-semibold text-[#617389]">
+                  Link here to receive your ${referralDollars} referral bonuses in your {brandName} balance. You can share your referral link before linking.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button onClick={createDailyRewardCode} disabled={dailyRewardCodeLoading} className="gui-btn gui-btn-blue h-11 w-full px-5 text-sm sm:w-auto gap-2">
+                    {dailyRewardCodeLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+                    {dailyRewardCodeLoading ? "Creating code..." : "Generate Telegram link code"}
+                  </button>
+                  {safeChannelUrl && (
+                    <a
+                      href={safeChannelUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="gui-btn gui-btn-yellow h-11 w-full px-5 text-sm sm:w-auto gap-2"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      Join Drops Channel
+                    </a>
+                  )}
+                </div>
+                {dailyRewardCode && (
+                  <div className="gui-alert gui-alert-info p-4 sm:p-5">
+                    <p className="text-xs font-extrabold uppercase tracking-wider">Your one-time code</p>
+                    <p className="mt-2 break-all font-mono text-2xl font-black tracking-[0.12em] text-[#232931] sm:text-3xl sm:tracking-[0.2em]">{dailyRewardCode}</p>
+                    <p className="mt-2 text-sm font-semibold">Open @{safeBotUsername || botUsername} below within 15 minutes. Your one-time code will be sent securely to finish linking.</p>
+                    <div className="mt-4 flex flex-wrap gap-3">
+                      {safeBotUsername && (
+                        <a
+                          href={`https://t.me/${encodeURIComponent(safeBotUsername)}?start=link_${encodeURIComponent(dailyRewardCode)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gui-btn gui-btn-orange h-10 px-4 text-sm gap-2"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                          Open @{safeBotUsername}
+                        </a>
+                      )}
+                      <button className="gui-btn gui-btn-yellow h-10 px-4 text-sm gap-2" onClick={copyLinkCommand}>
+                        <Copy className="h-4 w-4" />
+                        Copy /link command instead
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </CardContent>
       </Card>
       <p className="text-sm font-bold text-white/85 drop-shadow-[0_1px_0_#232931]">
@@ -298,6 +366,7 @@ function SettingsTab({ user }: { user: any }) {
   const [newTelegram, setNewTelegram] = useState(user.telegramUsername || "");
   const [newEmail, setNewEmail] = useState(user.email || "");
   const [confirmEmail, setConfirmEmail] = useState("");
+  const [emailPassword, setEmailPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -305,11 +374,10 @@ function SettingsTab({ user }: { user: any }) {
 
   const handleUpdateTelegram = async () => {
     try {
-      const res = await fetch("/api/user/telegram", {
+      const res = await apiFetch("/api/user/telegram", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ telegramUsername: newTelegram }),
-        credentials: "include",
       });
       if (!res.ok) throw new Error("Failed to update");
       toast({ title: "Telegram Updated" });
@@ -321,15 +389,17 @@ function SettingsTab({ user }: { user: any }) {
   const handleUpdateEmail = async () => {
     if (!newEmail.trim()) return toast({ title: "Error", description: "Email is required", variant: "destructive" });
     if (newEmail !== confirmEmail) return toast({ title: "Error", description: "Emails do not match", variant: "destructive" });
+    if (!emailPassword) return toast({ title: "Error", description: "Current password is required to change email", variant: "destructive" });
     try {
-      const res = await fetch("/api/user/email", {
+      const res = await apiFetch("/api/user/email", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: newEmail }),
-        credentials: "include",
+        body: JSON.stringify({ email: newEmail, currentPassword: emailPassword }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed");
+      setEmailPassword("");
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
       toast({ title: "Email Updated" });
     } catch (e: any) {
       toast({ title: "Error", description: e.message || "Failed to update email", variant: "destructive" });
@@ -342,11 +412,10 @@ function SettingsTab({ user }: { user: any }) {
       return;
     }
     try {
-      const res = await fetch("/api/user/password", {
+      const res = await apiFetch("/api/user/password", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ currentPassword, newPassword }),
-        credentials: "include",
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed");
@@ -420,6 +489,17 @@ function SettingsTab({ user }: { user: any }) {
               value={confirmEmail}
               onChange={(e) => setConfirmEmail(e.target.value)}
               data-testid="input-confirm-email"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-extrabold uppercase tracking-wide text-[#232931] mb-1.5 block">Current Password</label>
+            <Input
+              className="gui-input h-11"
+              type="password"
+              placeholder="Current password"
+              value={emailPassword}
+              onChange={(e) => setEmailPassword(e.target.value)}
+              data-testid="input-email-current-password"
             />
           </div>
           <button className="gui-btn gui-btn-blue h-10 w-full px-5 text-sm sm:w-auto gap-2" onClick={handleUpdateEmail} data-testid="button-update-email">

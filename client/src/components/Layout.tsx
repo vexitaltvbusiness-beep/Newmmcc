@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
+import { FoxyCardsLogo } from "@/components/FoxyCardsLogo";
 import type { LucideIcon } from "lucide-react";
 import {
   ChevronDown,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { SupportChat } from "@/components/SupportChat";
+import { getSafeHref } from "@/lib/safeUrl";
 
 type NavEntry = {
   href: string;
@@ -65,7 +67,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.add("light");
-    localStorage.setItem("nexus_theme", "light");
+    try {
+      window.localStorage.setItem("nexus_theme", "light");
+    } catch {
+      // Ignore storage access errors in restricted iframe contexts
+    }
   }, []);
 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
@@ -296,13 +302,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {activeAnnouncements.length > 0 && (
         <div className="w-full overflow-hidden border-b-[2.5px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] py-1.5 z-50">
           <div className="flex items-center whitespace-nowrap animate-[marquee_18s_linear_infinite]">
-            {[...Array(4)].flatMap((_, repeat) => activeAnnouncements.map((announcement) => (
-              announcement.link ? (
+            {[...Array(4)].flatMap((_, repeat) => activeAnnouncements.map((announcement) => {
+              const safeAnnouncementHref = getSafeHref(announcement.link, { allowTelegramScheme: true });
+              return safeAnnouncementHref ? (
                 <a
                   key={`${repeat}-${announcement.id}`}
-                  href={announcement.link}
+                  href={safeAnnouncementHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="font-display text-xs font-bold uppercase tracking-wide text-[#232931] px-10 hover:underline"
                 >
                   {announcement.content}
@@ -311,8 +318,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <span key={`${repeat}-${announcement.id}`} className="font-display text-xs font-bold uppercase tracking-wide text-[#232931] px-10">
                   {announcement.content}
                 </span>
-              )
-            )))}
+              );
+            }))}
           </div>
         </div>
       )}
@@ -333,13 +340,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <Menu aria-hidden="true" />
           </button>
 
-          <Link href="/" className="nexus-topbar-brand" aria-label="ComicsCC home">
-            <img
-              src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png"
-              alt="ComicsCC"
-              referrerPolicy="no-referrer"
-              className="h-9 w-auto object-contain"
-            />
+          <Link href="/" className="nexus-topbar-brand" aria-label="FoxyCards home">
+            <FoxyCardsLogo size="md" variant="light" />
           </Link>
         </div>
 
@@ -419,18 +421,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <Link
               href="/"
               className="nexus-drawer-brand inline-flex items-center"
-              aria-label="ComicsCC home"
+              aria-label="FoxyCards home"
               onClick={() => {
                 setNavOpen(false);
                 setAccountOpen(false);
               }}
             >
-              <img
-                src="/assets/aistudio/BackgroundEraser_20261221_081747795_6dd52f2e.png"
-                alt="ComicsCC"
-                referrerPolicy="no-referrer"
-                className="h-8 w-auto object-contain"
-              />
+              <FoxyCardsLogo size="sm" variant="dark" />
             </Link>
             <span className="nexus-drawer-greeting">{user?.username || "Welcome"}</span>
           </div>

@@ -198,7 +198,7 @@ export default function HomePage() {
     staleTime: 30000,
   });
   const pageVisible = (key: string) => pageSettings?.pages?.[key] !== false;
-  const { data: orders = [], isLoading: ordersLoading, isError: ordersError } = useOrders();
+  const { data: orders = [], isLoading: ordersLoading, isError: ordersError } = useOrders(Boolean(user));
   const { data: transactions = [], isLoading: transactionsLoading, isError: transactionsError } = useQuery<ActivityRow[]>({
     queryKey: ["/api/wallet/transactions"],
     enabled: !!user,
@@ -257,7 +257,7 @@ export default function HomePage() {
           className="gui-panel-gold flex flex-col justify-between p-6 transition-transform hover:-translate-y-0.5 sm:p-8"
         >
           <div>
-            <span className="gui-counter-blue px-2.5 py-0.5 text-[11px] uppercase tracking-wider">ComicsCC Hub</span>
+            <span className="gui-counter-blue px-2.5 py-0.5 text-[11px] uppercase tracking-wider">FoxyCards Hub</span>
             <h1 className="mt-3 font-display text-3xl font-bold text-[#232931] sm:text-4xl">Welcome Back!</h1>
             <p className="mt-2 max-w-lg text-sm font-semibold text-[#5c3d00]">
               Browse inventory, track your orders, and manage deposits from one place.
@@ -392,7 +392,7 @@ export default function HomePage() {
           <span>·</span>
           <a href="/api/health" className="hover:underline">Status</a>
         </div>
-        <p className="mt-1 text-xs font-semibold text-[#5c3d00]">ComicsCC · All rights reserved</p>
+        <p className="mt-1 text-xs font-semibold text-[#5c3d00]">FoxyCards · All rights reserved</p>
       </footer>
     </main>
   );
