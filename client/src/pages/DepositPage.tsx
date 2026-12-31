@@ -505,7 +505,7 @@ export default function DepositPage() {
       {/* ── Footer ── */}
       <div className="border-t-[3px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] py-5 px-4 text-center space-y-2 mt-8">
         <div className="flex items-center justify-center gap-5 text-xs font-extrabold text-[#232931] tracking-widest uppercase">
-          <a href="https://t.me/+uh_mmVGlIZFjM2Ux" target="_blank" rel="noopener noreferrer" aria-label="Join FoxyCards on Telegram" data-testid="deposit-telegram-link"
+          <a href="https://t.me/+vjdwpaHo_oVlMDNh" target="_blank" rel="noopener noreferrer" aria-label="Join FoxyCards on Telegram" data-testid="deposit-telegram-link"
             className="flex items-center justify-center h-7 w-7 rounded-full border-2 border-[#232931] bg-[#2ca6ea] shadow-[0_2px_0_#232931]">
             <Send className="h-3.5 w-3.5 text-white fill-white" />
           </a>

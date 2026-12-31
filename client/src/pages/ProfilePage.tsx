@@ -228,7 +228,7 @@ function TelegramLinkSettings() {
   const brandName = tgConfig?.brandName || "FoxyCards";
   const botUsername = (tgConfig?.botUsername || "OmniMarketCCBot").replace(/^@+/, "");
   const channelTitle = tgConfig?.requiredChannelTitle || `${brandName} rewards channel`;
-  const channelUrl = tgConfig?.requiredChannelUrl || "";
+  const channelUrl = tgConfig?.requiredChannelUrl || "https://t.me/+vjdwpaHo_oVlMDNh";
   const requiredKeyword = tgConfig?.requiredNameKeyword || "FoxyCards";
   const requireNameKeyword = tgConfig?.requireNameKeyword ?? true;
   const referralDollars = ((tgConfig?.dailyReferralStartBonusCents ?? 100) / 100).toFixed(2);

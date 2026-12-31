@@ -174,7 +174,7 @@ export function VerificationBanner() {
                 <div>
                   <label className="mb-1 block text-xs font-bold text-[#232931]">Your Telegram channel link</label>
                   <Input
-                    placeholder="https://t.me/+uh_mmVGlIZFjM2Ux"
+                    placeholder="https://t.me/+vjdwpaHo_oVlMDNh"
                     value={channelLink}
                     onChange={e => setChannelLink(e.target.value)}
                     className="gui-input"

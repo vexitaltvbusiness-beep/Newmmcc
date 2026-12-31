@@ -270,7 +270,7 @@ export default function OrdersPage() {
             <span>{isExporting ? "Exporting..." : "Export TXT"}</span>
           </button>
           <a
-            href="https://t.me/+uh_mmVGlIZFjM2Ux"
+            href="https://t.me/+vjdwpaHo_oVlMDNh"
             target="_blank"
             rel="noopener noreferrer"
             className="gui-btn gui-btn-white h-9 px-3.5 text-xs"

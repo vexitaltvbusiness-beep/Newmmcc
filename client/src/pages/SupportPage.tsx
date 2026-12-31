@@ -115,7 +115,7 @@ function Footer() {
     <div className="border-t-[3px] border-[#232931] bg-gradient-to-b from-[#ffdc66] to-[#f7be2b] py-5 px-4 text-center space-y-2 mt-10">
       <div className="flex items-center justify-center gap-5 text-xs font-extrabold text-[#232931] tracking-widest uppercase">
         <a
-          href="https://t.me/+uh_mmVGlIZFjM2Ux"
+          href="https://t.me/+vjdwpaHo_oVlMDNh"
           aria-label="Join FoxyCards on Telegram"
           data-testid="support-telegram-link"
           target="_blank"

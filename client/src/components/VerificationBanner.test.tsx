@@ -195,7 +195,7 @@ describe("VerificationBanner component", () => {
       target: { value: "@nexus_reseller" },
     });
     fireEvent.change(
-      screen.getByPlaceholderText("https://t.me/+uh_mmVGlIZFjM2Ux"),
+      screen.getByPlaceholderText("https://t.me/+vjdwpaHo_oVlMDNh"),
       {
         target: { value: "https://t.me/nexus_channel" },
       }

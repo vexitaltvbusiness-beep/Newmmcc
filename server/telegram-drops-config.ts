@@ -102,7 +102,7 @@ export function getDefaultTelegramDropsConfig(): TelegramDropsConfig {
   const envChannelId = (process.env.DAILY_REWARDS_CHANNEL_ID ?? "").trim();
   const envDailyJoinUrl = (process.env.DAILY_REWARDS_JOIN_URL ?? "").trim();
   const envGroupId = (process.env.TELEGRAM_GROUP_ID ?? process.env.Telegram_group_id ?? "").trim();
-  const envJoinUrl = (process.env.TELEGRAM_JOIN_URL ?? "https://t.me/+uh_mmVGlIZFjM2Ux").trim();
+  const envJoinUrl = (process.env.TELEGRAM_JOIN_URL ?? "https://t.me/+vjdwpaHo_oVlMDNh").trim();
   const envBotUsername = (process.env.TELEGRAM_BOT_USERNAME ?? process.env.BOT_USERNAME ?? "OmniMarketCCBot")
     .trim()
     .replace(/^@+/, "");
@@ -169,6 +169,24 @@ export function invalidateTelegramDropsConfigCache() {
   cachedConfig = null;
 }
 
+const LEGACY_TELEGRAM_JOIN_URL = "https://t.me/+uh_mmVGlIZFjM2Ux";
+export const DEFAULT_TELEGRAM_JOIN_URL = "https://t.me/+vjdwpaHo_oVlMDNh";
+
+export function normalizeLegacyTelegramUrls<T extends TelegramDropsConfig>(config: T): T {
+  const replaceUrl = (value: string) =>
+    value.trim() === LEGACY_TELEGRAM_JOIN_URL ? DEFAULT_TELEGRAM_JOIN_URL : value;
+  return {
+    ...config,
+    requiredChannelUrl: replaceUrl(config.requiredChannelUrl),
+    requiredGroupUrl: replaceUrl(config.requiredGroupUrl),
+    channelPostButtonUrl: replaceUrl(config.channelPostButtonUrl),
+    customButtons: (config.customButtons ?? []).map((btn) => ({
+      ...btn,
+      url: replaceUrl(btn.url),
+    })),
+  };
+}
+
 export async function getTelegramDropsConfig(): Promise<TelegramDropsConfig> {
   if (cachedConfig && Date.now() < cachedConfig.expiresAt) {
     return cachedConfig.value;
@@ -183,7 +201,7 @@ export async function getTelegramDropsConfig(): Promise<TelegramDropsConfig> {
     const parsedJson = JSON.parse(raw);
     const merged = { ...defaults, ...(typeof parsedJson === "object" && parsedJson ? parsedJson : {}) };
     const validated = telegramDropsConfigSchema.safeParse(merged);
-    const value = validated.success ? validated.data : defaults;
+    const value = normalizeLegacyTelegramUrls(validated.success ? validated.data : defaults);
     cachedConfig = { value, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS };
     return value;
   } catch {
@@ -224,7 +242,7 @@ export function getEffectiveChannelUrl(config: TelegramDropsConfig): string {
     config.requiredChannelUrl.trim() ||
     config.requiredGroupUrl.trim() ||
     (process.env.DAILY_REWARDS_JOIN_URL ?? "").trim() ||
-    (process.env.TELEGRAM_JOIN_URL ?? "https://t.me/+uh_mmVGlIZFjM2Ux").trim()
+    (process.env.TELEGRAM_JOIN_URL ?? DEFAULT_TELEGRAM_JOIN_URL).trim()
   );
 }
 

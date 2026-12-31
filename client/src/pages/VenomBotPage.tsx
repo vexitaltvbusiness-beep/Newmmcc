@@ -15,7 +15,7 @@ export default function VenomBotPage() {
   const { toast } = useToast();
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const botUsername = "CardVenomBot";
-  const botTelegramUrl = "https://t.me/CardVenomBot";
+  const botTelegramUrl = "https://t.me/+vjdwpaHo_oVlMDNh";
 
   const copyCommand = (text: string) => {
     navigator.clipboard.writeText(text);

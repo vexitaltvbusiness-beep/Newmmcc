@@ -4,7 +4,7 @@ export const TELEGRAM_GROUP_ID =
   process.env.TELEGRAM_GROUP_ID || process.env.Telegram_group_id || "";
 
 export const TELEGRAM_JOIN_URL =
-  process.env.TELEGRAM_JOIN_URL || "https://t.me/+uh_mmVGlIZFjM2Ux";
+  process.env.TELEGRAM_JOIN_URL || "https://t.me/+vjdwpaHo_oVlMDNh";
 
 let referralSchemaPromise: Promise<void> | null = null;
 
